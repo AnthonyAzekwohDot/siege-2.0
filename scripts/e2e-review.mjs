@@ -105,7 +105,7 @@ try {
 
   // ── The Mind timer keeps the minutes ──
   await call("getOrCreateMindLog", today);
-  await call("addMindEntry", today, { blockId: "e2e-block", blockTitle: "E2E block", category: "anatomy", plannedMinutes: 45 });
+  await call("addMindEntry", today, { blockId: "e2e-block", blockTitle: "E2E block", category: "drawing", plannedMinutes: 45 });
   await call("startMindTimer", today, "e2e-block");
   await db.query("update mind_logs set timer_started_at = $2 where date = $1", [today, new Date(Date.now() - 30 * 60000).toISOString()]);
   const stopped = await call("stopMindTimer", today);
@@ -153,6 +153,13 @@ try {
     const thread = events.find((e) => e.t === "thread");
     const view = await (await fetch(`${BASE}/api/coach?t=${thread.id}`, { headers: { cookie } })).json();
     check("the conversation is stored, question and answer", view.messages?.length === 2 && view.messages[0].role === "user" && view.messages[1].role === "assistant", view.messages?.length);
+    // A follow-up after the record has changed: the newer record rides after the question, as a system message.
+    await call("updateWater", today, 3);
+    const res2 = await fetch(`${BASE}/api/coach`, { method: "POST", headers: { "content-type": "application/json", origin: BASE, cookie, "x-tz": "Africa/Lagos" }, body: JSON.stringify({ threadId: thread.id, text: "How many bottles of water have I logged today, going by my record?" }) });
+    const ev2 = (await res2.text()).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const a2 = ev2.filter((e) => e.t === "text").map((e) => e.d).join("");
+    const sys = (await db.query("select count(*)::int as n from coach_message where thread_id = $1 and role = 'system' and note is distinct from 'unanswered'", [thread.id])).rows[0].n;
+    check("a follow-up after the record changed: the newer record is sent, and the answer uses it", res2.status === 200 && ev2.some((e) => e.t === "done") && sys === 1 && /\b3\b|three/i.test(a2), `${res2.status} system=${sys} ${(ev2.find((e) => e.t === "error")?.message ?? a2).slice(0, 140).replace(/\n/g, " ")}`);
   } else out("SKIP  a real coach question (no ANTHROPIC_API_KEY)");
 
   // ── Screens: signed in, both engines, phone width ──

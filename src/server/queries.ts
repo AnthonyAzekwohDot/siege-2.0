@@ -3,13 +3,9 @@
 import { db as supabase } from "@/server/db";
 import { calculateBMR, calculateTDEE, calculateWeightEMA, WALK_CALORIES, CALORIES_PER_STEP } from "@/lib/calculations";
 
-/** Format a Date as yyyy-MM-dd in LOCAL time (not UTC). */
-function localDateStr(d: Date = new Date()): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
+// Local dates and clock times are the request's zone (src/server/zone.ts), as they were the device's
+// own when this code ran in the browser.
+import { localDateStr, localDaysAgo, localClock } from "@/server/zone";
 
 import type {
   DailyLog,
@@ -296,9 +292,7 @@ export async function getAllMindLogs(): Promise<MindDailyLog[]> {
 /** Mind logs within the last `days` (bounded — for the dashboard/progress
  *  adherence + verdict, which never need the full all-time history). */
 export async function getMindLogsHistory(days: number): Promise<MindDailyLog[]> {
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - days);
-  const startDateStr = localDateStr(startDate);
+  const startDateStr = localDaysAgo(days);
 
   const { data, error } = await supabase
     .from("mind_logs")
@@ -553,9 +547,7 @@ async function fetchNutritionSummary(date: string): Promise<DailyNutritionSummar
 }
 
 export async function getNutritionSummaries(days: number): Promise<DailyNutritionSummary[]> {
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - days);
-  const startDateStr = localDateStr(startDate);
+  const startDateStr = localDaysAgo(days);
 
   const { data, error } = await supabase
     .from("daily_nutrition_summaries")
@@ -748,9 +740,7 @@ async function refreshTodaySnapshot(): Promise<void> {
 }
 
 export async function getWeightHistory(days: number): Promise<{ date: string; weight_kg: number }[]> {
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - days);
-  const startDateStr = localDateStr(startDate);
+  const startDateStr = localDaysAgo(days);
 
   const { data, error } = await supabase
     .from("daily_logs")
@@ -764,9 +754,7 @@ export async function getWeightHistory(days: number): Promise<{ date: string; we
 }
 
 export async function getDailyLogsHistory(days: number): Promise<DailyLog[]> {
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - days);
-  const startDateStr = localDateStr(startDate);
+  const startDateStr = localDaysAgo(days);
 
   const { data, error } = await supabase
     .from("daily_logs")
@@ -826,7 +814,7 @@ export async function generateInsight(today: string): Promise<{ message: string;
 
   const eveningOvereatingDays = logs.filter((l) => {
     const eveningMeals = l.meals.filter((m) => {
-      const hour = new Date(m.loggedAt).getHours();
+      const hour = localClock(new Date(m.loggedAt)).hour;
       return hour >= 20;
     });
     const eveningCalories = eveningMeals.reduce((s, m) => s + m.calories, 0);
@@ -839,7 +827,7 @@ export async function generateInsight(today: string): Promise<{ message: string;
   const mealTimeCalories: Record<string, { total: number; count: number }> = {};
   for (const log of logs) {
     for (const meal of log.meals) {
-      const hour = new Date(meal.loggedAt).getHours();
+      const hour = localClock(new Date(meal.loggedAt)).hour;
       const timeSlot = `${hour}:00`;
       if (!mealTimeCalories[timeSlot]) {
         mealTimeCalories[timeSlot] = { total: 0, count: 0 };
@@ -947,10 +935,8 @@ export async function getTonightLockStatus(today: string): Promise<{
     return { shouldShow: false, remainingCalories: 0, deficitStatus: "disabled", isOnTrack: true };
   }
 
-  const now = new Date();
   const [lockHour, lockMinute] = profile.tonight_lock_time.split(":").map(Number);
-  const currentHour = now.getHours();
-  const currentMinute = now.getMinutes();
+  const { hour: currentHour, minute: currentMinute } = localClock();
 
   const isPastLockTime = currentHour > lockHour || (currentHour === lockHour && currentMinute >= lockMinute);
   const alreadyShownToday = profile.last_tonight_lock_date === today;
@@ -1050,9 +1036,7 @@ export async function upsertSet(
 /** Recent sessions that logged this exercise, newest first.
  *  Degrades to [] if the exercise_logs column does not exist yet. */
 export async function getExerciseHistory(exerciseName: string, days = 90): Promise<ExerciseSession[]> {
-  const startDate = new Date();
-  startDate.setDate(startDate.getDate() - days);
-  const startDateStr = localDateStr(startDate);
+  const startDateStr = localDaysAgo(days);
 
   const { data, error } = await supabase
     .from("daily_logs")

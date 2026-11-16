@@ -3,7 +3,7 @@
 //   open -a Safari "$(cat ~/.config/siege/pair-link.txt)"
 // It works once, for 30 minutes. Usage: DATABASE_URL=postgresql://... node scripts/pair-link.mjs [origin]
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdirSync, writeFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import pg from "pg";
 
@@ -19,8 +19,10 @@ const r = await c.query("insert into pairing_code (code_hash, expires_at) values
 ]);
 await c.end();
 const dir = `${homedir()}/.config/siege`;
-mkdirSync(dir, { recursive: true });
+mkdirSync(dir, { recursive: true, mode: 0o700 });
 const file = `${dir}/pair-link.txt`;
-writeFileSync(file, `${origin}/pair#${chars.slice(0, 4)}-${chars.slice(4)}`);
-chmodSync(file, 0o600);
+// Written private from its first byte (a new file takes the mode it is created with), then moved into place.
+const temp = `${file}.${process.pid}.tmp`;
+writeFileSync(temp, `${origin}/pair#${chars.slice(0, 4)}-${chars.slice(4)}`, { mode: 0o600, flag: "wx" });
+renameSync(temp, file);
 console.log(`setup link written to ${file}; works once, until ${new Date(r.rows[0].expires_at).toISOString()}`);

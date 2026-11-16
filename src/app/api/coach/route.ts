@@ -4,20 +4,11 @@ import { sameOriginGuard } from "@/lib/api-guard";
 import { requireSession } from "@/server/auth";
 import { transaction } from "@/server/db";
 import { CoachError, coachState, coachTurn, deleteThread, listThreads, threadView } from "@/server/coach/turn";
+import { withZone, zoneFrom } from "@/server/zone";
 
 // An answer can take a while; it streams as it is written.
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
-
-const zone = (raw: string | null) => {
-  try {
-    if (raw && raw.length <= 64) {
-      new Intl.DateTimeFormat("en-GB", { timeZone: raw });
-      return raw;
-    }
-  } catch {}
-  return "Africa/Lagos";
-};
 
 /** ?t=<id>: one conversation; otherwise the list, and this month's spending against the limit. */
 export async function GET(request: NextRequest) {
@@ -28,7 +19,7 @@ export async function GET(request: NextRequest) {
     const view = await threadView(id);
     return view ? NextResponse.json(view, { headers: { "cache-control": "no-store" } }) : NextResponse.json({ error: "That conversation is gone." }, { status: 404 });
   }
-  const [threads, state] = await Promise.all([listThreads(), coachState(zone(request.headers.get("x-tz")))]);
+  const [threads, state] = await Promise.all([listThreads(), coachState(zoneFrom(request.headers.get("x-tz")))]);
   return NextResponse.json({ threads, state }, { headers: { "cache-control": "no-store" } });
 }
 
@@ -41,11 +32,10 @@ export async function POST(request: NextRequest) {
   if (session instanceof NextResponse) return session;
   const body = Ask.safeParse(await request.json().catch(() => null));
   if (!body.success) return NextResponse.json({ error: "Ask a question of up to 4,000 characters." }, { status: 400 });
-  const tz = zone(request.headers.get("x-tz"));
-  // The record is built in his local time, like the rest of the data.
-  process.env.TZ = tz;
+  const tz = zoneFrom(request.headers.get("x-tz"));
   try {
-    const stream = await coachTurn({ ...body.data, tz });
+    // The record is built in his local time, like the rest of the data, for this request alone.
+    const stream = await withZone(tz, () => coachTurn({ ...body.data, tz }));
     return new Response(stream, { headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" } });
   } catch (e) {
     if (e instanceof CoachError) return NextResponse.json({ error: e.message }, { status: e.status });

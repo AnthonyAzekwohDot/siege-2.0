@@ -4,7 +4,7 @@
 // database; the page gate in src/proxy.ts only redirects devices with no cookie at all.
 import { createHash, randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { pool } from "@/server/db";
+import { pool, query, transaction } from "@/server/db";
 
 export const COOKIE = "siege_session";
 const SESSION_DAYS = 90; // sliding: each use pushes it out again, up to a year from signing in
@@ -46,33 +46,39 @@ function clientIp(request: NextRequest): string {
 
 export type PairResult = { ok: true; token: string } | { ok: false; status: number; error: string };
 
-/** Trades a code for a new session. Ten wrong codes from one address in 15 minutes, or 50 from anywhere in an hour, and it stops answering. */
+/** Trades a code for a new session. Ten wrong codes from one address in 15 minutes and that address is
+ *  refused for a while. There is deliberately no limit across all addresses: a code is 40 bits and lives
+ *  ten minutes, so guessing from many addresses at once is still hopeless, and a global limit would only
+ *  let a stranger lock the owner out. One transaction under the writer lock, so a burst of guesses cannot
+ *  all read the same count, and a code is spent only if its session is created with it. */
 export async function redeemCode(request: NextRequest, typed: string, label: string): Promise<PairResult> {
   const ipHash = hash(`siege:${clientIp(request)}`);
-  const db = pool();
-  const recent = await db.query(
-    "select count(*) filter (where ip_hash = $1 and at > now() - interval '15 minutes')::int as mine, count(*) filter (where at > now() - interval '1 hour')::int as all from auth_failure",
-    [ipHash],
-  );
-  if (recent.rows[0].mine >= 10 || recent.rows[0].all >= 50) {
-    return { ok: false, status: 429, error: "Too many wrong codes. Wait a few minutes, then make a new code." };
-  }
   const code = normaliseCode(typed);
-  const used = /^[0-9A-Z]{8}$/.test(code)
-    ? await db.query("update pairing_code set used_at = now() where code_hash = $1 and used_at is null and expires_at > now() returning id", [hash(code)])
-    : { rowCount: 0 };
-  if (!used.rowCount) {
-    await db.query("insert into auth_failure (ip_hash) values ($1)", [ipHash]);
-    await db.query("delete from auth_failure where at < now() - interval '1 day'");
-    return { ok: false, status: 401, error: "That code is wrong, used, or expired. Make a new one on a device that is signed in." };
-  }
-  const token = randomBytes(32).toString("base64url");
-  await db.query("insert into device_session (token_hash, label, expires_at) values ($1, $2, now() + make_interval(days => $3))", [
-    hash(token),
-    label.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80) || "This device",
-    SESSION_DAYS,
-  ]);
-  return { ok: true, token };
+  return transaction(async (): Promise<PairResult> => {
+    const recent = await query<{ mine: number }>(
+      "select count(*)::int as mine from auth_failure where ip_hash = $1 and at > now() - interval '15 minutes'",
+      [ipHash],
+    );
+    if (recent.rows[0].mine >= 10) {
+      return { ok: false, status: 429, error: "Too many wrong codes. Wait a few minutes, then make a new code." };
+    }
+    const used = /^[0-9A-Z]{8}$/.test(code)
+      ? await query("update pairing_code set used_at = now() where code_hash = $1 and used_at is null and expires_at > now() returning id", [hash(code)])
+      : { rowCount: 0 };
+    if (!used.rowCount) {
+      // Recorded, and committed with this answer: a wrong code is not rolled back.
+      await query("insert into auth_failure (ip_hash) values ($1)", [ipHash]);
+      await query("delete from auth_failure where at < now() - interval '1 day'");
+      return { ok: false, status: 401, error: "That code is wrong, used, or expired. Make a new one on a device that is signed in." };
+    }
+    const token = randomBytes(32).toString("base64url");
+    await query("insert into device_session (token_hash, label, expires_at) values ($1, $2, now() + make_interval(days => $3))", [
+      hash(token),
+      label.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 80) || "This device",
+      SESSION_DAYS,
+    ]);
+    return { ok: true, token };
+  });
 }
 
 export function setSessionCookie(response: NextResponse, request: NextRequest, token: string) {

@@ -40,7 +40,12 @@ export default function PairPage() {
 
   // A setup link carries its code after the #, which never reaches a server log.
   useEffect(() => {
-    const fromLink = decodeURIComponent(window.location.hash.slice(1));
+    let fromLink = "";
+    try {
+      fromLink = decodeURIComponent(window.location.hash.slice(1));
+    } catch {
+      setError("That setup link is damaged. Type the code instead.");
+    }
     if (fromLink && !tried.current) {
       tried.current = true;
       history.replaceState(null, "", "/pair");

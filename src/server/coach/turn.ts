@@ -7,12 +7,19 @@ import { waitUntil } from "@vercel/functions";
 import { query, transaction } from "@/server/db";
 import { COACH_INSTRUCTIONS } from "./instructions";
 import { buildRecord } from "./record";
-import { costMicros, overCap, type UsageLike } from "./cost";
+import { callCostMicros, dollars, fits, worstCaseMicros, type UsageLike } from "./cost";
 
 export const MODEL = "claude-opus-5-5";
 const BETAS = ["server-side-fallback-2026-07-01", "thinking-binding-controls-2026-08-01"] as const;
-/** The most one call can cost: about 40k tokens in and 16k out at the dearest fallback's prices. */
-export const RESERVE_MICROS = 650_000;
+/** The models `fallbacks: "default"` may hand a refused question to: Opus 5.5's allowed_fallback_models on
+ *  /v1/models (16 Nov 2026). Each is priced into the reservation; a model not listed is still recorded,
+ *  at a high price, when it answers. */
+const FALLBACK_MODELS = ["claude-opus-4-8", "claude-opus-5"];
+const MAX_TOKENS = 8_000; // thinking included; the answers are a few lines
+/** A conversation past this size is closed (start a new one), which keeps every call and its reservation bounded. */
+const MAX_REQUEST_BYTES = 120_000;
+/** The function may run 300 s. The call is stopped at 240 s, with no retry, so its end is always recorded. */
+const DEADLINE_MS = 240_000;
 const UPDATE_PREFACE = "His record has changed since this conversation began. The current record:\n\n";
 
 export class CoachError extends Error {
@@ -26,7 +33,7 @@ export const coachConfigured = () => Boolean(process.env.ANTHROPIC_API_KEY);
 let client: Anthropic | null = null;
 function anthropic(): Anthropic {
   if (!coachConfigured()) throw new CoachError(503, "The coach is not connected: the server has no Claude API key.");
-  client ??= new Anthropic({ timeout: 270_000, maxRetries: 2 });
+  client ??= new Anthropic({ timeout: 120_000, maxRetries: 0 });
   return client;
 }
 
@@ -60,6 +67,7 @@ async function settle(usageId: string, s: { model: string; usage?: UsageLike; co
 }
 
 function explain(e: unknown): string {
+  if (e instanceof Anthropic.APIUserAbortError) return "The coach took too long to answer. Ask again.";
   if (e instanceof Anthropic.APIError) {
     if (e.status === 401) return "The coach's Claude key was refused.";
     if (e.status === 429) return "Claude is busy right now. Ask again in a minute.";
@@ -88,7 +96,9 @@ export async function coachTurn(input: { threadId?: string | null; text: string;
     const state = await coachState(input.tz);
     if (!state.enabled) throw new CoachError(409, "The coach is off. Turn it on in Settings.");
     if (!state.configured) throw new CoachError(503, "The coach is not connected: the server has no Claude API key.");
-    if (overCap(state.spentMicros, state.capCents)) throw new CoachError(402, "This month's coach limit is reached. Raise it in Settings, or wait for the month to turn.");
+    if (!fits(state.spentMicros, 0, state.capCents)) throw new CoachError(402, "This month's coach limit is reached. Raise it in Settings, or wait for the month to turn.");
+    // A call whose function was stopped before it settled keeps its reserved cost, marked as such.
+    await query("update coach_usage set ok = false, error = 'abandoned', note = 'the call never settled; its reserved cost is kept' where ok is null and created_at < now() - interval '10 minutes'");
     const record = await buildRecord(input.tz);
     let thread: ThreadRow;
     if (input.threadId) {
@@ -96,6 +106,15 @@ export async function coachTurn(input: { threadId?: string | null; text: string;
       if (!r.rows[0]) throw new CoachError(404, "That conversation is gone.");
       thread = r.rows[0];
       if (thread.busy_until && Date.parse(thread.busy_until) > Date.now()) throw new CoachError(409, "The coach is still answering the last question.");
+      if (thread.busy_until) {
+        // The last turn never finished (its function was stopped), so its question was never answered: it is
+        // set aside, and the current record is sent again, since the update that turn carried is set aside too.
+        await query(
+          "update coach_message set note = 'unanswered' where thread_id = $1 and role <> 'assistant' and note is distinct from 'unanswered' and seq > (select coalesce(max(seq), 0) from coach_message where thread_id = $1 and role = 'assistant')",
+          [thread.id],
+        );
+        thread.record_hash = null;
+      }
     } else {
       const system = [
         { type: "text" as const, text: COACH_INSTRUCTIONS, cache_control: { type: "ephemeral" as const } },
@@ -113,9 +132,16 @@ export async function coachTurn(input: { threadId?: string | null; text: string;
     }
     await query("update coach_thread set busy_until = now() + interval '5 minutes', updated_at = now(), record_hash = $2 where id = $1", [thread.id, record.hash]);
     const rows = (await query<{ role: "user" | "assistant" | "system"; content: unknown }>("select role, content from coach_message where thread_id = $1 and note is distinct from 'unanswered' order by seq", [thread.id])).rows;
-    // The worst case is reserved last, once every check has passed, in the same transaction.
-    const usage = await query<{ id: string }>("insert into coach_usage (model, cost_micros, ok) values ($1, $2, null) returning id", [MODEL, RESERVE_MICROS]);
-    return { thread, rows, before, previousHash: thread.record_hash, usageId: usage.rows[0].id };
+    // The worst case is reserved last, once every check has passed, in the same transaction. The month's
+    // spending already counts every call under way at its own reservation.
+    const requestBytes = Buffer.byteLength(JSON.stringify(thread.system)) + Buffer.byteLength(JSON.stringify(rows));
+    if (requestBytes > MAX_REQUEST_BYTES) throw new CoachError(413, "This conversation has grown long. Start a new one with New.");
+    const reserve = worstCaseMicros(requestBytes, MAX_TOKENS, [MODEL, ...FALLBACK_MODELS]);
+    if (!fits(state.spentMicros, reserve, state.capCents)) {
+      throw new CoachError(402, `This question could take the month past its coach limit (${dollars(state.spentMicros)} of ${dollars(state.capCents * 10_000)} used). Raise the limit in Settings, or wait for the month to turn.`);
+    }
+    const usage = await query<{ id: string }>("insert into coach_usage (model, cost_micros, ok) values ($1, $2, null) returning id", [MODEL, reserve]);
+    return { thread, rows, before, previousHash: thread.record_hash, usageId: usage.rows[0].id, reserve };
   });
 
   const { thread } = prepared;
@@ -162,17 +188,20 @@ export async function coachTurn(input: { threadId?: string | null; text: string;
     let final: Anthropic.Beta.BetaMessage;
     let began = false;
     try {
-      const stream = anthropic().beta.messages.stream({
-        model: MODEL,
-        max_tokens: 16000,
-        betas: [...BETAS],
-        fallbacks: "default",
-        thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
-        output_config: { effort: "low" },
-        cache_control: { type: "ephemeral" },
-        system: thread.system,
-        messages,
-      });
+      const stream = anthropic().beta.messages.stream(
+        {
+          model: MODEL,
+          max_tokens: MAX_TOKENS,
+          betas: [...BETAS],
+          fallbacks: "default",
+          thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
+          output_config: { effort: "low" },
+          cache_control: { type: "ephemeral" },
+          system: thread.system,
+          messages,
+        },
+        { signal: AbortSignal.timeout(DEADLINE_MS) },
+      );
       for await (const ev of stream) {
         if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
           began = true;
@@ -183,14 +212,14 @@ export async function coachTurn(input: { threadId?: string | null; text: string;
     } catch (e) {
       const message = explain(e);
       // Nothing generated costs nothing; a stream that broke after output began keeps its reservation.
-      await settle(prepared.usageId, { model: MODEL, cost: began ? RESERVE_MICROS : 0, ok: false, error: `${e instanceof Error ? e.name : "error"}: ${message}`, note: began ? "interrupted after output began; the reserved cost is kept" : null }).catch(log("could not settle a failed call"));
+      await settle(prepared.usageId, { model: MODEL, cost: began ? prepared.reserve : 0, ok: false, error: `${e instanceof Error ? e.name : "error"}: ${message}`, note: began ? "interrupted after output began; the reserved cost is kept" : null }).catch(log("could not settle a failed call"));
       await setAside();
       send({ t: "error", message });
       close();
       return;
     }
 
-    const cost = costMicros([MODEL, final.model], final.usage);
+    const cost = callCostMicros(MODEL, final);
     const refused = final.stop_reason === "refusal";
     await settle(prepared.usageId, { model: final.model, usage: final.usage, cost, ok: !refused, error: refused ? "refusal" : null }).catch(log("could not settle a call"));
     if (refused) {

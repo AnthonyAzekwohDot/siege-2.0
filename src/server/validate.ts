@@ -1,13 +1,19 @@
-// What /api/data accepts for each function that changes data. The browser's own checks are a courtesy;
-// these are the ones that hold. A function listed here gets its arguments parsed (unknown fields
-// dropped); every function that takes a date first gets the date checked.
+// What /api/data accepts: one exact argument list for every function it may call. A function without
+// an entry here cannot be called at all. Objects are parsed (unknown fields dropped) before the
+// function sees them. The browser's own checks are a courtesy; these are the ones that hold.
 import { z } from "zod";
 import { insertExertionSchema, insertMealSchema, updateUserProfileSchema } from "@/lib/types";
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "A date is yyyy-mm-dd.");
+const id = z.string().min(1).max(64);
 const name = z.string().trim().min(1).max(120);
+const window = z.number().int().min(1).max(3650);
+const calories = z.number().min(1).max(5000);
+// A photo Siege kept itself.
+const artefact = z.string().regex(/^\/api\/artefacts\/(sessions|benchmarks)\/[0-9a-f-]{36}\.(jpg|png|webp|heic|heif)$/);
 
-const profile = updateUserProfileSchema;
+const category = z.enum(["drawing", "painting", "sculpture", "writing", "reading", "admin", "documentation", "master-study", "experimentation"]);
+const fundamental = z.string().regex(/^[a-z-]{2,40}$/);
 
 const set = z.object({
   set: z.number().int().min(1).max(20),
@@ -18,41 +24,94 @@ const set = z.object({
   ts: z.string().max(40),
 });
 
-const mindEntry = z.object({ blockId: name, blockTitle: name, category: z.string().max(40), plannedMinutes: z.number().int().min(0).max(600), description: z.string().max(500).optional() });
+const mindEntry = z.object({ blockId: name, blockTitle: name, category, plannedMinutes: z.number().int().min(0).max(600), description: z.string().max(500).optional() });
+
+// What a Mind entry may be changed to; the server keeps the rest of the entry as it was.
+const mindUpdate = z
+  .object({
+    status: z.enum(["pending", "in_progress", "done", "partial", "skipped"]),
+    actualMinutes: z.number().int().min(0).max(600),
+    note: z.string().max(4000),
+    rating: z.number().int().min(0).max(5), // 0: finished without a rating
+    startedAt: z.string().max(40),
+    completedAt: z.string().max(40),
+    fundamentals: z.array(fundamental).max(20),
+    stretchLevel: z.enum(["comfort", "stretch", "breakthrough"]),
+    masterReference: z.string().max(300),
+    artefactUrl: artefact,
+  })
+  .partial();
+
+const none = z.tuple([]);
+const onlyDay = z.tuple([day]);
 
 const SCHEMAS: Record<string, z.ZodTypeAny> = {
-  updateUserProfile: z.tuple([profile]),
-  addMeal: z.tuple([day, insertMealSchema]),
-  logWeight: z.tuple([day, z.number().min(25).max(400)]),
+  // Daily log
+  getOrCreateDailyLog: onlyDay,
+  getAllLogs: none,
   updateSteps: z.tuple([day, z.number().int().min(0).max(200_000)]),
+  addMeal: z.tuple([day, insertMealSchema]),
+  deleteMeal: z.tuple([day, id]),
+  toggleMorningWalk: onlyDay,
+  toggleEveningWalk: onlyDay,
+  toggleFruit: onlyDay,
   updateWater: z.tuple([day, z.number().int().min(0).max(30)]),
+  logWeight: z.tuple([day, z.number().min(25).max(400)]),
+  getWeightHistory: z.tuple([window]),
+  getDailyLogsHistory: z.tuple([window]),
+  logSafeMeal: z.tuple([day, name, calories]),
+  logWalkPreset: z.tuple([day, name, calories]),
   // The set count is optional; a call that leaves it out sends null in its place.
   upsertSet: z.union([z.tuple([day, name, z.number().int().min(0).max(19), set]), z.tuple([day, name, z.number().int().min(0).max(19), set, z.number().int().min(1).max(20).nullable()])]),
-  addExertion: z.tuple([day, insertExertionSchema]),
-  updateExertion: z.tuple([day, z.string().max(64), insertExertionSchema]),
-  logSafeMeal: z.tuple([day, name, z.number().min(1).max(5000)]),
-  logWalkPreset: z.tuple([day, name, z.number().min(1).max(5000)]),
+  getExerciseHistory: z.union([z.tuple([name]), z.tuple([name, window])]),
+  // Mind
+  getOrCreateMindLog: onlyDay,
+  getAllMindLogs: none,
+  getMindLogsHistory: z.tuple([window]),
   addMindEntry: z.tuple([day, mindEntry]),
-  getExerciseHistory: z.union([z.tuple([name]), z.tuple([name, z.number().int().min(1).max(3650)])]),
+  updateMindEntry: z.tuple([day, id, mindUpdate]),
+  startMindTimer: z.tuple([day, name]),
+  stopMindTimer: onlyDay,
+  toggleMinimumWinMode: onlyDay,
+  getBenchmarks: none,
+  upsertBenchmark: z.tuple([z.union([z.literal(0), z.literal(45), z.literal(90)]), z.string().regex(/^[a-z0-9-]{1,60}$/), artefact, z.string().max(2000), day]),
+  // Profile and nutrition
+  getUserProfile: none,
+  updateUserProfile: z.tuple([updateUserProfileSchema]),
+  getOrCreateNutritionSummary: onlyDay,
+  getNutritionSummaries: z.tuple([window]),
+  addExertion: z.tuple([day, insertExertionSchema]),
+  updateExertion: z.tuple([day, id, insertExertionSchema]),
+  deleteExertion: z.tuple([day, id]),
+  syncWorkoutExertion: z.tuple([day, name, z.number().min(0).max(5000), z.boolean()]),
+  syncStepsExertion: z.tuple([day, z.number().int().min(0).max(200_000)]),
+  // Insight and the evening check-in
+  generateInsight: onlyDay,
+  markInsightShown: onlyDay,
+  dismissInsight: onlyDay,
+  getTonightLockStatus: onlyDay,
+  markTonightLockShown: onlyDay,
+  // Push
+  savePushSubscription: z.tuple([z.string().url().max(2000), z.string().max(200), z.string().max(60)]),
+  deletePushSubscription: z.tuple([z.string().max(2000)]),
 };
 
-// Functions whose first argument is a date (the rest of their arguments are checked by the function).
-const DATE_FIRST = new Set([
-  "getOrCreateDailyLog", "deleteMeal", "toggleMorningWalk", "toggleEveningWalk", "toggleFruit", "getOrCreateMindLog",
-  "updateMindEntry", "startMindTimer", "stopMindTimer", "toggleMinimumWinMode", "getOrCreateNutritionSummary",
-  "deleteExertion", "syncWorkoutExertion", "syncStepsExertion", "generateInsight", "markInsightShown", "dismissInsight",
-  "getTonightLockStatus", "markTonightLockShown",
-]);
+export type Checked = { ok: true; args: unknown[] } | { ok: false; status: number; error: string };
 
-export type Checked = { ok: true; args: unknown[] } | { ok: false; error: string };
+/** How many arguments a function takes: the longest of its argument lists. */
+const arity = (s: z.ZodTypeAny): number =>
+  s instanceof z.ZodTuple ? s.items.length : s instanceof z.ZodUnion ? Math.max(...(s.options as z.ZodTypeAny[]).map(arity)) : Infinity;
+const ARITY = Object.fromEntries(Object.entries(SCHEMAS).map(([k, s]) => [k, arity(s)]));
 
 export function checkArgs(fn: string, args: unknown[]): Checked {
   const schema = SCHEMAS[fn];
-  if (schema) {
-    const r = schema.safeParse(args);
-    if (!r.success) return { ok: false, error: `That ${fn === "updateUserProfile" ? "setting" : "entry"} is out of range: ${r.error.issues[0]?.message ?? "invalid"}.` };
-    return { ok: true, args: r.data as unknown[] };
-  }
-  if (DATE_FIRST.has(fn) && !day.safeParse(args[0]).success) return { ok: false, error: "A date is yyyy-mm-dd." };
-  return { ok: true, args };
+  if (!schema) return { ok: false, status: 400, error: "Unknown request." };
+  // Arguments past those a function takes are dropped, as JavaScript itself would: React Query hands a
+  // function passed to it bare (queryFn: getUserProfile) its own context object. Those it takes are checked.
+  const r = schema.safeParse(args.slice(0, ARITY[fn]));
+  if (!r.success) return { ok: false, status: 400, error: `That ${fn === "updateUserProfile" ? "setting" : "entry"} is out of range: ${r.error.issues[0]?.message ?? "invalid"}.` };
+  return { ok: true, args: r.data as unknown[] };
 }
+
+/** The functions /api/data serves: exactly those with an argument list above. */
+export const CALLABLE = new Set(Object.keys(SCHEMAS));

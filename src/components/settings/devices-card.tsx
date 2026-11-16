@@ -38,12 +38,18 @@ export function DevicesCard() {
   };
 
   const remove = async (id: string) => {
-    await post({ action: "remove", id });
+    setError(null);
+    const r = await post({ action: "remove", id }).catch(() => null);
+    if (!r?.ok) setError("That device could not be removed. Try again.");
     void load();
   };
 
+  // Leaves only once the server has ended the session; a failed sign-out says so and stays here, signed in.
   const signOut = async () => {
-    await post({ action: "signout" });
+    setError(null);
+    const r = await post({ action: "signout" }).catch(() => null);
+    // 401: the session had already ended, which is what was asked for.
+    if (!r || (!r.ok && r.status !== 401)) return setError("Not signed out: the server did not answer. Try again.");
     window.location.assign("/pair");
   };
 

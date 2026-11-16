@@ -95,7 +95,7 @@ try {
   const history = await call("getExerciseHistory", "Goblet Squat", 30);
   check("and appears in the lift's history", history.some((s) => s.date === today), `${history.length} sessions`);
   const mlog = await call("getOrCreateMindLog", today);
-  const entry = await call("addMindEntry", today, { blockId: "b1", blockTitle: "Test block", category: "anatomy", plannedMinutes: 30 });
+  const entry = await call("addMindEntry", today, { blockId: "b1", blockTitle: "Test block", category: "drawing", plannedMinutes: 30 });
   check("a mind entry is added", mlog.date === today && entry.entries.some((e) => e.blockTitle === "Test block"));
   const timer = await call("startMindTimer", today, "b1");
   check("the mind timer starts with a time", timer.active_block_id === "b1" && typeof timer.timer_started_at === "string");

@@ -1,0 +1,46 @@
+# Deploying Siege
+
+**Production is deployed from a local clone with the CLI** (`~/dev/siege-2.0`). The Vercel project `siege-2.0` (team `anthonys-projects-09dd0659`) has no Git link: merging on GitHub deploys nothing.
+
+1. `npx tsc --noEmit -p .` is clean and `npm run build` passes.
+2. Tests, against a **local copy** of the database, never production (Vercel connected the same Neon database to production, preview and development): `createdb -h localhost -p 54329 -U postgres siege`, load an export, `DATABASE_URL=postgresql://postgres@localhost:54329/siege node scripts/migrate.mjs`, then `node scripts/e2e-port.mjs` (41 checks) and `node scripts/e2e-review.mjs` (45; set `ANTHROPIC_API_KEY` for the one real coach question, about 3 cents).
+3. Migrations first, if any are new: `DATABASE_URL=<DATABASE_URL_UNPOOLED from .env.local> node scripts/migrate.mjs`. They are additive, so the running deployment keeps working.
+4. `vercel deploy --prod --scope anthonys-projects-09dd0659`.
+5. Check, with `CRON_SECRET`: `/api/cron/coach-probe` answers `ok: true` and its `key` matches `shasum -a 256 < ~/.config/atelier/anthropic.key | cut -c1-8`. Without a session, `POST /api/data` answers 401 and `/` redirects to `/pair`.
+
+## Where things are
+
+- **Data:** Neon `siege-db` (free plan, London), through the Vercel integration (`DATABASE_URL`, `DATABASE_URL_UNPOOLED`). Moved from Supabase on 16 Nov 2026; the old Supabase project (`gjrgppofyxjnqjennout`) is paused, restorable until about 2 Feb 2027, and the export is in `~/.config/siege/export-2026-11-16`.
+- **Photos:** private Vercel Blob store `siege-artefacts` (London), served only to signed-in devices through `/api/artefacts/<path>`.
+- **Functions** run in `lhr1`, beside the database.
+- **Server-only data:** the browser calls `POST /api/data {fn, args}`; the functions are in `src/server/queries.ts`. Writes run as one transaction under a single writer lock (`src/server/db.ts`), arguments are checked (`src/server/validate.ts`).
+
+## Signing in a device
+
+Every device signs in once. On a device already signed in: Settings, Devices, Add a device, then type the code on the new one (ten minutes, works once). With no device to hand:
+
+```bash
+DATABASE_URL=<DATABASE_URL_UNPOOLED from .env.local> node scripts/pair-link.mjs
+open -a Safari "$(cat ~/.config/siege/pair-link.txt)"
+```
+
+The link works once, for 30 minutes, and is never printed. The iPhone's installed app keeps its own cookies: sign in inside it, with a code from another device.
+
+## Environment (production)
+
+| Variable | What |
+|---|---|
+| `DATABASE_URL`, `DATABASE_URL_UNPOOLED` | Neon, set by the integration |
+| `BLOB_READ_WRITE_TOKEN` | the `siege-artefacts` store, set by its connection |
+| `ANTHROPIC_API_KEY` | the coach (sensitive). Today the same key as ATELIER (`59712a10`); a dedicated key is a REST update and a deploy |
+| `OPENAI_API_KEY` | food photos and suggestions |
+| `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | web push |
+| `CRON_SECRET` | the daily notification cron and the probes |
+
+`NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are no longer read and can be removed.
+
+## Traps
+
+- **Vercel CLI 56 `env add` stores an empty value.** Set variables through the REST API.
+- **`.env.local` quotes its values.** A script that reads it must strip the quotes, or a good token reads as refused (Next strips them itself).
+- A test server left running after its script exits finds its output pipe closed and spins at 100% CPU on broken-pipe errors, ignoring SIGTERM; the test scripts kill theirs with SIGKILL if needed.
