@@ -10,6 +10,8 @@ import { getProgressionTarget, byExerciseFromLogs, recentPRs } from "@/lib/overl
 import { calculateBMR, calculateTDEE, calculateDailyBudget, calculateWeightEMA, effectiveDeficit, linearRatePerDay, MINIMUM_CALORIE_BUDGET } from "@/lib/calculations";
 import { computeLineHeld } from "@/lib/adherence";
 import type { DailyLog, DailyNutritionSummary, MindDailyLog } from "@/lib/types";
+import { effortOf, effortWords } from "@/lib/effort";
+import { lastWorkoutText } from "./workout";
 
 const n = (x: number) => Math.round(x).toLocaleString("en-GB");
 const kg = (x: number) => `${Math.round(x * 10) / 10} kg`;
@@ -81,10 +83,14 @@ export async function buildRecord(tz: string): Promise<Record> {
       const sets = Math.max(1, Math.round(e.sets * phase.setMultiplier));
       const t = getProgressionTarget(e, histories[i], today, sets, phase.isDeload);
       const doneToday = (todayLog?.exercise_logs?.[e.name] ?? []).filter((s) => s?.done);
-      const logged = doneToday.length ? ` Done today: ${doneToday.map((s) => (s.load != null ? `${s.load} kg x ${s.reps}` : `${s.reps} reps`)).join(", ")}.` : "";
+      const felt = (rpe?: number) => {
+        const e = effortOf(rpe);
+        return e ? ` (${effortWords(e)})` : "";
+      };
+      const logged = doneToday.length ? ` Done today: ${doneToday.map((s) => `${s.load != null ? `${s.load} kg x ${s.reps}` : `${s.reps} reps`}${felt(s.rpe)}`).join(", ")}.` : "";
       lines.push(`- ${e.name}: ${sets} x ${e.reps}. Last time: ${t.lastSummary ?? "never logged"}. Plan: ${t.suggestion}${logged}`);
     });
-    if (plan.exercises.some((e) => e.homeAlt)) lines.push("Equipment: he trains at home with fixed 15 kg dumbbells; when a lift tops out at 15 kg, it gets harder by tempo, pauses, range or single-side work, not load.");
+    lines.push("Equipment: he trains at home, and his dumbbells go heavier than 15 kg (he said so on 16 November 2026), so load goes up as the plan says. The programme's home notes (slower lowering, pauses, one side) are extra ways to make a lift harder, not a reason to hold the load.");
   }
   if (todayLog) {
     const eaten = todayLog.meals.reduce((s, m) => s + m.calories, 0);
@@ -115,6 +121,11 @@ export async function buildRecord(tz: string): Promise<Record> {
     const held = computeLineHeld(d, log, sumBy.get(d), mind, profile).held;
     lines.push(`${d}: ${eaten} | ${protein} | ${n(log?.steps ?? 0)} | ${log?.weight_kg != null ? kg(log.weight_kg) : "-"} | ${sessions ? `${sessions} sets` : "none"} | ${art || 0} | ${profile.sprint_start_date && d >= profile.sprint_start_date ? (held ? "yes" : "no") : "before the sprint"}`);
   }
+
+  // ---- The last workout, set by set, and the coach's review of it ----
+  const lastWorkout = await lastWorkoutText(today);
+  lines.push("", "## His last workout, set by set (worked out by the app; effort is what he tapped after each set)");
+  lines.push(lastWorkout ?? "No workout logged in the last 120 days.");
 
   // ---- Strength ----
   const prs = recentPRs(byExerciseFromLogs(logs), new Set(WORKOUT_SCHEDULE.flatMap((d) => d.exercises.filter((e) => e.isBodyweight).map((e) => e.name))), 8);

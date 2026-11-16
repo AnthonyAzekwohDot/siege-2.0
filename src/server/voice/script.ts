@@ -10,6 +10,7 @@ import { admit, CoachError, failureCharge, reserve, settle } from "@/server/coac
 import { callCostMicros } from "@/server/coach/cost";
 import { buildRecord } from "@/server/coach/record";
 import { anthropic, MODEL } from "@/server/coach/turn";
+import { spokenCheck } from "@/server/voice/spoken";
 
 export interface PlanExercise {
   name: string;
@@ -58,19 +59,7 @@ function allowedNumbers(p: PlanExercise): Set<number> {
 
 /** A line is spoken only if it keeps to the rules above. Its numbers must be the plan's own (or a few
  *  seconds of tempo, "3 seconds down"); one that breaks a rule is dropped, and the plain line is said. */
-function clean(line: string, p: PlanExercise): { line: string } | { dropped: string } {
-  const t = line.replace(/\s*[\u2013\u2014]\s*/g, ", ").replace(/\s+/g, " ").trim();
-  if (!t || t.length > 260 || t.split(" ").length > 45) return { dropped: "length" };
-  const symbol = t.match(/[()\/;%&+=<>#*_]/);
-  if (symbol) return { dropped: `symbol ${symbol[0]}` };
-  if (/asthma|inhaler|medic|body ?weight|weigh-?in|\bweigh\b|goal weight/i.test(t)) return { dropped: "private" };
-  const ok = allowedNumbers(p);
-  for (const m of t.matchAll(/(\d+(?:\.\d+)?)(\s+seconds?\b)?/gi)) {
-    const n = Number(m[1]);
-    if (m[2] ? n > 10 : !ok.has(n)) return { dropped: `number ${m[0].trim()}` };
-  }
-  return { line: t };
-}
+const clean = (line: string, p: PlanExercise) => spokenCheck(line, allowedNumbers(p));
 
 /** `dropped` names each exercise whose line broke a rule, and the rule: the phone says the plain line there. */
 export type ScriptResult = { lines: Record<string, string>; dropped: Record<string, string>; cost: number } | { lines: null; reason: string };

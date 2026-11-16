@@ -1028,6 +1028,24 @@ export async function upsertSet(
   return data as DailyLog;
 }
 
+/** How hard a set felt (src/lib/effort.ts), merged into the set as it is stored now. Only a set still ticked
+ *  done takes it: a tick that failed to save is never ticked here by its effort. Nothing else changes. */
+export async function rateSet(date: string, exerciseName: string, setIndex: number, rpe: number): Promise<DailyLog> {
+  const log = await fetchDailyLog(date);
+  const current = log.exercise_logs?.[exerciseName]?.[setIndex];
+  if (!current?.done) return log;
+  const sets = [...(log.exercise_logs?.[exerciseName] ?? [])];
+  sets[setIndex] = { ...current, rpe };
+  const { data, error } = await supabase
+    .from("daily_logs")
+    .update({ exercise_logs: { ...(log.exercise_logs ?? {}), [exerciseName]: sets } })
+    .eq("date", date)
+    .select()
+    .single();
+  if (error) throw error;
+  return data as DailyLog;
+}
+
 /** Recent sessions that logged this exercise, newest first.
  *  Degrades to [] if the exercise_logs column does not exist yet. */
 export async function getExerciseHistory(exerciseName: string, days = 90): Promise<ExerciseSession[]> {

@@ -64,7 +64,8 @@ export function getProgressionTarget(
   // The most recent session STRICTLY BEFORE the day being logged — so
   // backfilling a past day never derives "last"/defaults from a later session.
   // (history is newest-first; yyyy-MM-dd compares lexicographically.)
-  const prev = history.find((s) => s.date < excludeDate);
+  // A day with sets only edited, none ticked, is not a session: it would hide the real one before it.
+  const prev = history.find((s) => s.date < excludeDate && s.sets.some((x) => x?.done));
 
   // ---- Bodyweight / AMRAP: chase reps, best across ALL history ----
   if (exercise.isBodyweight) {
@@ -193,7 +194,7 @@ export function recentPRs(
     let bestDate = "";
     for (const s of sessions) {
       for (const set of s.sets) {
-        if (!set) continue;
+        if (!set?.done) continue; // a record is a set done, never one only typed in
         const v = bw ? set.reps ?? 0 : est1RM(set.load, set.reps);
         if (v > best) { best = v; bestDate = s.date; }
       }

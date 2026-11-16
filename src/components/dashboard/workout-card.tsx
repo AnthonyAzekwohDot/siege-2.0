@@ -24,6 +24,8 @@ import { getProgressionTarget } from "@/lib/overload";
 import { ExerciseSheet } from "@/components/dashboard/exercise-sheet";
 import { Portal } from "@/components/ui/portal";
 import { useVoiceCoach } from "@/components/voice/voice-coach";
+import { EffortChips } from "@/components/voice/effort-chips";
+import { SessionReviewBlock } from "@/components/dashboard/session-review";
 import { useToday } from "@/hooks/use-date";
 
 interface WorkoutCardProps {
@@ -50,7 +52,7 @@ function bestFrom(sessions: ExerciseSession[], excludeDate: string) {
   for (const s of sessions) {
     if (s.date === excludeDate) continue;
     for (const set of s.sets) {
-      if (!set) continue;
+      if (!set?.done) continue; // a record is a set done, never one only typed in
       bestE1RM = Math.max(bestE1RM, est1RM(set.load, set.reps));
       if (set.reps != null) bestReps = Math.max(bestReps, set.reps);
     }
@@ -145,6 +147,7 @@ export function WorkoutCard({
                 />
               ))}
             </div>
+            <SessionReviewBlock date={date} exerciseLogs={exerciseLogs} />
           </>
         )}
       </CardContent>
@@ -213,8 +216,10 @@ function ExerciseLogger({
     if (change.repsDelta != null) reps = Math.max(0, (reps ?? 0) + change.repsDelta);
     const wasDone = done;
     if (change.toggleDone) done = !done;
-    const next: SetEntry = { ...base, load, reps, done, set: index + 1, ts: new Date().toISOString() };
+    const now = new Date().toISOString();
     const ticked = !wasDone && done;
+    // doneAt is the tick's own time: an edit later moves `ts`, never this, so rest is read from ticks alone.
+    const next: SetEntry = { ...base, load, reps, done, set: index + 1, ts: now, ...(ticked ? { doneAt: now } : {}) };
     logSet.mutate(
       { exerciseName: exercise.name, setIndex: index, entry: next, requiredSets: targetSets },
       // A save that fails is undone on screen by the cache; the coach forgets the tick too, and calls the set again.
@@ -410,6 +415,7 @@ function Stepper({
 // ---------- Rest timer ----------
 
 function RestTimer({ endsAt, onClose, onAdd }: { endsAt: number; onClose: () => void; onAdd: () => void }) {
+  const voice = useVoiceCoach();
   const [now, setNow] = React.useState(Date.now());
   React.useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 250);
@@ -430,17 +436,20 @@ function RestTimer({ endsAt, onClose, onAdd }: { endsAt: number; onClose: () => 
     // Pinned just below the header so it never covers the set you're logging. On the page body: inside the
     // glass card, whose blur makes the card the frame for "fixed", it scrolled with the card instead.
     <Portal>
-    <div className="fixed inset-x-0 top-[calc(60px+env(safe-area-inset-top))] z-40 mx-auto flex max-w-2xl items-center px-4">
-      <div className="flex flex-1 items-center gap-3 rounded-full bg-[hsl(var(--foreground))] px-4 py-2.5 text-[hsl(var(--background))] shadow-lg">
-        <Timer className="h-4 w-4 shrink-0" />
-        <span className="text-sm font-bold tabular-nums">{remaining}s</span>
-        <span className="text-xs opacity-70">rest</span>
-        <button onClick={onAdd} className="ml-auto rounded-full bg-white/15 px-2.5 py-1 text-xs font-medium active:scale-95">
-          +30s
-        </button>
-        <button onClick={onClose} aria-label="skip rest" className="flex h-8 w-8 items-center justify-center rounded-full active:bg-white/15">
-          <X className="h-4 w-4" />
-        </button>
+    <div className="fixed inset-x-0 top-[calc(60px+env(safe-area-inset-top))] z-40 mx-auto flex max-w-2xl items-center px-4" role="region" aria-label="Rest">
+      <div className={cn("flex-1 bg-[hsl(var(--foreground))] px-4 py-1 text-[hsl(var(--background))] shadow-lg", voice.effortFor ? "rounded-2xl pb-3" : "rounded-full")}>
+        <div className="flex items-center gap-3">
+          <Timer className="h-4 w-4 shrink-0" />
+          <span className="text-sm font-bold tabular-nums">{remaining}s</span>
+          <span className="text-xs opacity-70">rest</span>
+          <button onClick={onAdd} className="ml-auto flex h-11 items-center rounded-full px-3 text-xs font-medium active:bg-white/15">
+            <span className="rounded-full bg-white/15 px-2.5 py-1">+30s</span>
+          </button>
+          <button onClick={onClose} aria-label="skip rest" className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full active:bg-white/15">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        {voice.effortFor && <EffortChips target={voice.effortFor} onDone={voice.clearEffort} />}
       </div>
     </div>
     </Portal>

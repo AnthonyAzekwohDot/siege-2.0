@@ -36,13 +36,19 @@ const TONE = Buffer.from(
 );
 
 // ── Stand-ins: Claude (one structured answer) and OpenAI speech ──
-const stub = { speech: "ok", speechDelay: 0, badFor: null, claude: [], said: [] };
+const stub = { speech: "ok", speechDelay: 0, badFor: null, claude: [], said: [], reviews: [] };
 const server = createServer((rq, res) => {
   let body = "";
   rq.on("data", (d) => (body += d));
   rq.on("end", async () => {
     const j = body ? JSON.parse(body) : {};
     if (rq.url.startsWith("/v1/messages")) {
+      // The session's review (scripts/e2e-assess.mjs tests it in full): a short one, so the session can close on it.
+      if (JSON.stringify(j.output_config?.format ?? {}).includes('"verdict"')) {
+        stub.reviews.push(j);
+        res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ id: "msg_stub", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ verdict: "Done.", lifts: [], nextTime: [], spoken: "Stand-in review." }) }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 4000, output_tokens: 300, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }));
+      }
       stub.claude.push(j);
       const names = [...String(j.messages?.[0]?.content ?? "").matchAll(/^- (.+?): /gm)].map((m) => m[1]);
       const text = JSON.stringify({ exercises: names.map((n) => ({ name: n, line: n === stub.badFor ? `${n}. Hit 100 kilos for 30 reps today.` : `${n.replace(/^DB /, "")}. Stand-in line \u2014 hold the tempo.` })) });
@@ -223,6 +229,11 @@ try {
   await page.goto(`${BASE}/`, { waitUntil: "networkidle" });
   await page.goto(`${BASE}/schedule`, { waitUntil: "networkidle" });
   await wait(800);
+  // A tap before React has hydrated the card does nothing: wait until the set buttons carry their handlers.
+  await page.waitForFunction(() => {
+    const b = document.querySelector("button[aria-label='Mark set done']");
+    return Boolean(b && Object.keys(b).some((k) => k.startsWith("__reactProps")));
+  });
   check("signed in, pages open, no tap: no voice call at all", voiceCalls.length === 0, voiceCalls.join(","));
 
   // Without a session, the rest timer is the card's own, as before.
@@ -479,9 +490,23 @@ try {
   await page.clock.runFor(3000);
   s = await spoken();
   check("the last set brings the wrap-up from what he logged", /^That's .+ done\. \d+ sets\./.test(s.at(-1) ?? ""), s.at(-1));
-  await page.clock.fastForward(6000);
-  await wait(400);
-  check("and the bar leaves on its own", (await page.getByRole("region", { name: "Voice coach" }).count()) === 0);
+  // Then the review: asked once the last set's effort is in, or after 15 seconds without it, and said.
+  await page.clock.fastForward(16_000);
+  let reviewed = false;
+  for (let i = 0; i < 100 && !reviewed; i++) {
+    await page.clock.runFor(200);
+    await wait(50);
+    reviewed = (await spoken()).at(-1) === "Stand-in review.";
+  }
+  check("then the review is asked once and said", reviewed && stub.reviews.length === 1, `${stub.reviews.length} | ${(await spoken()).slice(-2).join(" | ")}`);
+  // In steps, not one jump: the bar's last five seconds start only once the review has finished playing.
+  let gone = false;
+  for (let i = 0; i < 120 && !gone; i++) {
+    await page.clock.runFor(100);
+    await wait(25);
+    gone = (await page.getByRole("region", { name: "Voice coach" }).count()) === 0;
+  }
+  check("and the bar leaves on its own", gone);
 
   check("no script error on the page", errors.length === 0, errors.join(" | "));
   const all = (await spoken()).join(" ");

@@ -9,8 +9,12 @@
 // player.ts says why).
 
 import * as React from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Timer, Volume2, VolumeX } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useToday } from "@/hooks/use-date";
+import type { ReviewView } from "@/server/coach/workout";
+import { EffortChips, type EffortTarget } from "@/components/voice/effort-chips";
 import {
   estimateMs,
   introLine,
@@ -35,7 +39,7 @@ interface Session {
   focus: string;
   names: string[];
 }
-type Status = "starting" | "running" | "finished";
+type Status = "starting" | "running" | "reviewing" | "finished";
 
 interface VoiceCoach {
   restEndsAt: number | null;
@@ -54,6 +58,13 @@ interface VoiceCoach {
   publish(date: string, plan: ExercisePlan): void;
   setDone(date: string, name: string, index: number, entry: { load: number | null; reps: number | null }, pr: boolean): void;
   setUndone(date: string, name: string, index: number): void;
+  /** The set just ticked, waiting for how hard it felt (shown in the rest bar until answered or replaced). */
+  effortFor: EffortTarget | null;
+  clearEffort(): void;
+  /** The day whose review is being written. */
+  reviewing: string | null;
+  /** The coach's review of a day: written once, then the stored one for the same sets. */
+  review(date: string): Promise<ReviewView | null>;
 }
 
 const Ctx = React.createContext<VoiceCoach | null>(null);
@@ -66,6 +77,10 @@ export function useVoiceCoach(): VoiceCoach {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+/** How long the review waits for the last set's effort tap, so the review can read it. */
+const EFFORT_WAIT_MS = 15_000;
+/** How long the voice coach waits for the review before it closes without it (the card still gets it). */
+const REVIEW_WAIT_MS = 60_000;
 
 function savedVoice(): Voice {
   try {
@@ -95,6 +110,10 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
   const [speaking, setSpeaking] = React.useState(false);
   const [muted, setMuted] = React.useState(false);
   const [note, setNote] = React.useState<string | null>(null);
+  const [effortFor, setEffortForState] = React.useState<EffortTarget | null>(null);
+  const [reviewing, setReviewing] = React.useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const today = useToday();
 
   // What the session reads at the moment it speaks: never a stale render's copy.
   const r = React.useRef({
@@ -120,7 +139,16 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     audioSession: null as string | null,
     startedAt: 0,
     reported: false,
+    effortFor: null as EffortTarget | null,
+    reviews: new Map<string, Promise<ReviewView | null>>(), // one request per day at a time
+    today: "",
   });
+  r.current.today = today;
+
+  const setEffortFor = React.useCallback((v: EffortTarget | null) => {
+    r.current.effortFor = v;
+    setEffortForState(v);
+  }, []);
 
   const setRest = React.useCallback((v: number | null) => {
     r.current.restEndsAt = v;
@@ -289,6 +317,83 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     }
   };
 
+  // ── The coach's review of the day ──
+  /** Every save of the day's sets has landed, so the server reads what the screen shows. */
+  const saved = async (date: string) => {
+    for (let t = 0; t < 15_000 && queryClient.isMutating({ mutationKey: ["logset", date] }) > 0; t += 200) await sleep(200);
+  };
+
+  const review = (date: string): Promise<ReviewView | null> => {
+    const st = r.current;
+    const running = st.reviews.get(date);
+    if (running) return running;
+    const p = (async () => {
+      setReviewing(date);
+      try {
+        await saved(date);
+        const res = await fetch("/api/coach/review", { method: "POST", headers: { "content-type": "application/json", "x-tz": zone() }, body: JSON.stringify({ date }) });
+        let view = (await res.json().catch(() => null)) as ReviewView | null;
+        if (!res.ok || !view || !("review" in view)) return null;
+        // Another request (another phone) is writing this day's review: read until it lands, or its mark runs out.
+        for (let t = 0; view.pending && t < 150_000; t += 3000) {
+          queryClient.setQueryData(["session-review", date], view);
+          await sleep(3000);
+          const again = await fetch(`/api/coach/review?date=${encodeURIComponent(date)}`, { headers: { "x-tz": zone() }, cache: "no-store" });
+          const next = again.ok ? ((await again.json().catch(() => null)) as ReviewView | null) : null;
+          if (next && "review" in next) view = next;
+        }
+        queryClient.setQueryData(["session-review", date], view);
+        return view;
+      } catch {
+        return null;
+      } finally {
+        st.reviews.delete(date);
+        setReviewing((d) => (d === date ? null : d));
+      }
+    })();
+    st.reviews.set(date, p);
+    return p;
+  };
+
+  /** Waits for the effort tap on the set just ticked, or gives up after a while. */
+  const effortAnswered = async (ms: number) => {
+    const st = r.current;
+    const asked = st.effortFor;
+    for (let t = 0; asked && t < ms && st.effortFor === asked; t += 250) await sleep(250);
+  };
+
+  const dayComplete = (date: string) => {
+    const plans = [...r.current.registry.entries()].filter(([k]) => k.startsWith(`${date}|`)).map(([, v]) => v);
+    return plans.length > 0 && plans.every((p) => p.sets.length > 0 && p.sets.every((x) => x.done));
+  };
+
+  /** The day's last tick: wait for its effort, then for every save; if the last tick did not save (the card
+   *  has un-ticked it), there is no finished day to review, and nothing is asked or paid. */
+  const reviewFinishedDay = async (date: string): Promise<ReviewView | null> => {
+    await effortAnswered(EFFORT_WAIT_MS);
+    await saved(date);
+    if (!dayComplete(date)) {
+      setReviewing((d) => (d === date ? null : d));
+      return null;
+    }
+    return review(date);
+  };
+
+  /** The day's last set went in: the review, read out when it comes, then the session closes. */
+  const closeWithReview = (gen: number, date: string) => {
+    const st = r.current;
+    setStatus("reviewing");
+    setReviewing(date); // the card waits too, so it never starts a second review before the last effort tap
+    const asked = reviewFinishedDay(date);
+    void (async () => {
+      const view = await Promise.race([asked, sleep(EFFORT_WAIT_MS + REVIEW_WAIT_MS).then(() => null)]);
+      if (gen !== st.generation) return;
+      if (view?.review?.spoken && !view.stale) say(view.review.spoken);
+      else if (view?.reason) setNote(view.reason);
+      finishWhenSaid(gen);
+    })();
+  };
+
   const end = (finished = false) => {
     const st = r.current;
     st.generation++;
@@ -331,6 +436,7 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     st.reported = false;
     st.tenSaid = false;
     st.muted = false;
+    setEffortFor(null);
     st.voice = savedVoice();
     st.player ??= new VoicePlayer();
     // Inside the tap: sound and the screen lock both need it.
@@ -358,7 +464,7 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
       const next = nextSet();
       if (!next) {
         say(wrapUpLine(s.focus, plans()));
-        finishWhenSaid(gen);
+        closeWithReview(gen, s.date);
         return;
       }
       say(st.lines?.[next.ex.name] ?? introLine(next.ex), setCall(next.ex, next.index, true));
@@ -381,10 +487,16 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     st.doneNow.add(`${key}#${index}`);
     const ex = st.registry.get(key);
     if (ex?.sets[index]) ex.sets[index] = { load: entry.load, reps: entry.reps, done: true };
+    setEffortFor({ date, name, index });
     if (!st.session || date !== st.session.date) {
       // No session, or a set from another day: the plain rest, as ever, and nothing said.
       st.restQuiet = Boolean(st.session);
       setRest(Date.now() + REST_SECONDS * 1000);
+      // Today's last set, without the voice coach: the review is written for the card.
+      if (date === st.today && dayComplete(date)) {
+        setReviewing(date);
+        void reviewFinishedDay(date);
+      }
       return;
     }
     st.restQuiet = false;
@@ -392,7 +504,7 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     if (!next) {
       setRest(null);
       say(...(pr ? [RECORD] : []), wrapUpLine(st.session.focus, plans()));
-      finishWhenSaid(st.generation);
+      closeWithReview(st.generation, date);
       return;
     }
     st.tenSaid = false;
@@ -408,6 +520,8 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     const st = r.current;
     const key = `${date}|${name}`;
     st.doneNow.delete(`${key}#${index}`);
+    const asked = st.effortFor;
+    if (asked && asked.date === date && asked.name === name && asked.index === index) setEffortFor(null);
     const ex = st.registry.get(key);
     if (ex?.sets[index]) ex.sets[index] = { ...ex.sets[index], done: false };
   };
@@ -505,6 +619,10 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     publish,
     setDone,
     setUndone,
+    effortFor,
+    clearEffort: () => setEffortFor(null),
+    reviewing,
+    review,
   };
 
   return (
@@ -529,7 +647,8 @@ function useSecondsLeft(endsAt: number | null): number | null {
 // Pinned under the header, where the rest timer sits without a session; it carries the rest controls.
 function CoachBar({ api }: { api: VoiceCoach }) {
   const left = useSecondsLeft(api.active ? api.restEndsAt : null);
-  const text = api.caption ?? (api.status === "starting" ? "Getting today's numbers." : "Coach on.");
+  const reviewing = api.status === "reviewing" && !api.speaking;
+  const text = reviewing ? "Reviewing the session." : api.caption ?? (api.status === "starting" ? "Getting today's numbers." : "Coach on.");
   return (
     <div className="fixed inset-x-0 top-[calc(60px+env(safe-area-inset-top))] z-40 mx-auto max-w-2xl px-4" role="region" aria-label="Voice coach">
       <div className="rounded-2xl bg-[hsl(var(--foreground))] px-3 pb-1.5 pt-2.5 text-[hsl(var(--background))] shadow-lg">
@@ -543,6 +662,7 @@ function CoachBar({ api }: { api: VoiceCoach }) {
           </p>
         </div>
         {api.note && <p className="mt-1 pl-5 text-[11px] leading-snug opacity-70">{api.note}</p>}
+        {api.effortFor && api.active && (left != null || api.status === "reviewing") && <EffortChips target={api.effortFor} onDone={api.clearEffort} />}
         <div className="mt-1 flex items-center gap-1 pl-3">
           {left != null && (
             <>

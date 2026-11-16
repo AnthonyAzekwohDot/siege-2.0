@@ -40,9 +40,13 @@ export interface SetEntry {
   set: number; // 1-based index within the exercise
   load: number | null; // kg, or null for bodyweight
   reps: number | null; // reps achieved (captures AMRAP counts too)
+  /** How hard it felt, tapped in the rest after it (src/lib/effort.ts): 7 easy, 8.5 hard, 10 all out. */
   rpe?: number;
   done: boolean;
   ts: string; // ISO timestamp of last edit
+  /** ISO time the set was ticked done. Set by the tick alone (an edit changes `ts`, never this), so the
+   *  time between two ticks is the set plus its rest. Older sets have none. */
+  doneAt?: string;
 }
 
 export interface DailyLog {

@@ -22,6 +22,8 @@ const set = z.object({
   rpe: z.number().min(1).max(10).optional(),
   done: z.boolean(),
   ts: z.string().max(40),
+  // A field missing here is dropped without a word before the set is saved (z.object strips unknown keys).
+  doneAt: z.string().datetime().optional(),
 });
 
 const mindEntry = z.object({ blockId: name, blockTitle: name, category, plannedMinutes: z.number().int().min(0).max(600), description: z.string().max(500).optional() });
@@ -63,6 +65,7 @@ const SCHEMAS: Record<string, z.ZodTypeAny> = {
   logWalkPreset: z.tuple([day, name, calories]),
   // The set count is optional; a call that leaves it out sends null in its place.
   upsertSet: z.union([z.tuple([day, name, z.number().int().min(0).max(19), set]), z.tuple([day, name, z.number().int().min(0).max(19), set, z.number().int().min(1).max(20).nullable()])]),
+  rateSet: z.tuple([day, name, z.number().int().min(0).max(19), z.number().min(1).max(10)]),
   getExerciseHistory: z.union([z.tuple([name]), z.tuple([name, window])]),
   // Mind
   getOrCreateMindLog: onlyDay,

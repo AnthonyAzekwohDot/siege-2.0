@@ -68,6 +68,7 @@ export const markTonightLockShown = rpc<typeof S.markTonightLockShown>("markToni
 export const logSafeMeal = rpc<typeof S.logSafeMeal>("logSafeMeal");
 export const logWalkPreset = rpc<typeof S.logWalkPreset>("logWalkPreset");
 export const upsertSet = rpc<typeof S.upsertSet>("upsertSet");
+export const rateSet = rpc<typeof S.rateSet>("rateSet");
 export const getExerciseHistory = rpc<typeof S.getExerciseHistory>("getExerciseHistory");
 export const getBenchmarks = rpc<typeof S.getBenchmarks>("getBenchmarks");
 export const upsertBenchmark = rpc<typeof S.upsertBenchmark>("upsertBenchmark");
