@@ -2,7 +2,8 @@
 
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { format } from "date-fns";
+import { format, parseISO } from "date-fns";
+import { useToday } from "@/hooks/use-date";
 
 import * as queries from "@/lib/queries";
 import {
@@ -616,7 +617,9 @@ function CompletionDialog({
 export default function MindPage() {
   const queryClient = useQueryClient();
   const [mounted, setMounted] = useState(false);
-  const [today] = useState(() => new Date());
+  // The live date: a page left open past midnight logs to the new day (16 Nov 2026).
+  const todayKey = useToday();
+  const today = useMemo(() => parseISO(todayKey), [todayKey]);
   const dateKey = format(today, "yyyy-MM-dd");
   const dayOfWeek = format(today, "EEEE").toLowerCase() as DayOfWeek;
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { put } from "@vercel/blob";
 import { sameOriginGuard } from "@/lib/api-guard";
+import { requireSession } from "@/server/auth";
 
 // Artefact photos (session diary and benchmarks). Kept in Siege's private Blob store and served back
 // through /api/artefacts/<path>, never at a public storage address.
@@ -13,6 +14,8 @@ const MAX_BYTES = 4_000_000; // under Vercel's 4.5MB request limit; the app shri
 export async function POST(request: NextRequest) {
   const blocked = sameOriginGuard(request);
   if (blocked) return blocked;
+  const session = await requireSession(request);
+  if (session instanceof NextResponse) return session;
   const form = await request.formData().catch(() => null);
   const file = form?.get("file");
   const prefix = String(form?.get("prefix") ?? "");

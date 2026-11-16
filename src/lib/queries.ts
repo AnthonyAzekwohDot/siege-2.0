@@ -23,6 +23,8 @@ async function call(fn: string, args: unknown[]): Promise<unknown> {
     body: JSON.stringify({ fn, args }),
   });
   const body = (await r.json().catch(() => null)) as { data?: unknown; error?: string; code?: string } | null;
+  // This device is not signed in (or was signed out from another): go and sign in.
+  if (r.status === 401 && typeof window !== "undefined" && window.location.pathname !== "/pair") window.location.assign("/pair");
   if (!r.ok) throw new DataError(body?.error ?? `Request failed (${r.status})`, r.status, body?.code);
   return body?.data ?? null;
 }

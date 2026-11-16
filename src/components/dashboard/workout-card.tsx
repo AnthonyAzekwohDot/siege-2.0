@@ -166,7 +166,8 @@ function ExerciseLogger({
   const target = getProgressionTarget(exercise, history, date, targetSets, phase.isDeload);
   const { bestE1RM, bestReps } = bestFrom(history, date);
 
-  const prevSession = history.find((s) => s.date !== date);
+  // The session before the day being logged, so backfilling a past day never seeds a later day's numbers.
+  const prevSession = history.find((s) => s.date < date);
   const [lo] = exercise.repRange ?? [Number(exercise.reps) || 10];
 
   function defaultsFor(index: number): { load: number | null; reps: number | null } {
@@ -201,7 +202,7 @@ function ExerciseLogger({
     const wasDone = done;
     if (change.toggleDone) done = !done;
     const next: SetEntry = { ...base, load, reps, done, set: index + 1, ts: new Date().toISOString() };
-    logSet.mutate({ exerciseName: exercise.name, setIndex: index, entry: next });
+    logSet.mutate({ exerciseName: exercise.name, setIndex: index, entry: next, requiredSets: targetSets });
     if (!wasDone && done) onSetDone();
   }
 

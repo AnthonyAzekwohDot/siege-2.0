@@ -4,6 +4,7 @@
 // (from / select / insert / update / upsert / delete, eq / gte / in / not-is-null, order, limit,
 // single / maybeSingle, exact counts), backed by parameterised SQL. So the data functions moved
 // from the browser to the server unchanged, and the browser no longer holds a database key.
+import { AsyncLocalStorage } from "node:async_hooks";
 import pg from "pg";
 import { attachDatabasePool } from "@vercel/functions";
 
@@ -27,6 +28,33 @@ export function pool(): pg.Pool {
     g.__siegePool = p;
   }
   return g.__siegePool;
+}
+
+// Inside transaction(), every query of the call runs on that transaction's connection.
+const current = new AsyncLocalStorage<pg.PoolClient>();
+const runner = (): Pick<pg.Pool, "query"> => current.getStore() ?? pool();
+
+/**
+ * Runs one data function as one transaction, holding Siege's single writer lock: two saves arriving at
+ * once (two quick taps, two devices) are taken in turn, so neither erases the other's change to the same
+ * row, and a function that writes twice (a walk and its exertion) commits both or neither. Siege has one
+ * user, so one lock costs nothing.
+ */
+export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
+  if (current.getStore()) return fn(); // already inside one
+  const client = await pool().connect();
+  try {
+    await client.query("begin");
+    await client.query("select pg_advisory_xact_lock(7342019)");
+    const out = await current.run(client, fn);
+    await client.query("commit");
+    return out;
+  } catch (e) {
+    await client.query("rollback").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
 export interface DbError {
@@ -200,7 +228,7 @@ class Query<T = any> implements PromiseLike<DbResult<T>> {
   private async run(): Promise<DbResult<T>> {
     try {
       const { text, params } = this.build();
-      const r = await pool().query(text, params);
+      const r = await runner().query(text, params);
       if (this.head) return { data: null, error: null, count: Number(r.rows[0]?.count ?? 0) };
       let count: number | null = null;
       let rows = r.rows as Row[];

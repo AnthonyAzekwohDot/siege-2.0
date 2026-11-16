@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db as server } from "@/server/db";
+import { db as server, transaction } from "@/server/db";
 
 // Real rate limiting for the unauthenticated OpenAI routes, on top of the
 // same-origin guard. Two ceilings:
@@ -40,38 +40,40 @@ function tooMany(message: string, retryAfterSec: number): NextResponse {
 }
 
 /**
- * Enforce the per-IP + global-daily limits for an AI route. Returns a 429 to
- * short-circuit, or null to proceed. Fails OPEN on any limiter error (missing
- * table, transient DB issue) so a limiter bug never bricks the owner's own use
- * — the same-origin guard is still the first line of defence.
+ * Enforce the per-IP + global-daily limits for an AI route. Returns a 429 to short-circuit, or null to
+ * proceed. Counting and recording happen in one transaction under Siege's writer lock, so calls arriving
+ * together are counted in turn and none slips under the cap. Since 16 Nov 2026 it fails CLOSED: if the
+ * allowance cannot be checked, the paid call is refused (only signed-in devices reach these routes now).
  */
 export async function enforceRateLimit(request: NextRequest, route: string): Promise<NextResponse | null> {
-  if (!db) return null;
+  if (!db) return NextResponse.json({ success: false, error: "AI is not available right now." }, { status: 503 });
+  const ledger = db;
   try {
-    const ip = clientIp(request);
-    const now = Date.now();
-    const windowStart = new Date(now - PER_IP_WINDOW_MS).toISOString();
-    const dayStart = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+    return await transaction(async () => {
+      const ip = clientIp(request);
+      const now = Date.now();
+      const windowStart = new Date(now - PER_IP_WINDOW_MS).toISOString();
+      const dayStart = new Date(now - 24 * 60 * 60 * 1000).toISOString();
 
-    const [perIp, globalDay] = await Promise.all([
-      db.from("ai_usage").select("id", { count: "exact", head: true }).eq("ip", ip).gte("created_at", windowStart),
-      db.from("ai_usage").select("id", { count: "exact", head: true }).gte("created_at", dayStart),
-    ]);
+      const [perIp, globalDay] = await Promise.all([
+        ledger.from("ai_usage").select("id", { count: "exact", head: true }).eq("ip", ip).gte("created_at", windowStart),
+        ledger.from("ai_usage").select("id", { count: "exact", head: true }).gte("created_at", dayStart),
+      ]);
+      if (perIp.error || globalDay.error) throw perIp.error ?? globalDay.error;
 
-    // Table missing (pre-migration) or transient error → fail open.
-    if (perIp.error || globalDay.error) return null;
+      if ((globalDay.count ?? 0) >= GLOBAL_DAILY_LIMIT) {
+        return tooMany("Daily AI limit reached. Try again tomorrow.", 3600);
+      }
+      if ((perIp.count ?? 0) >= PER_IP_LIMIT) {
+        return tooMany("Too many requests. Slow down.", 600);
+      }
 
-    if ((globalDay.count ?? 0) >= GLOBAL_DAILY_LIMIT) {
-      return tooMany("Daily AI limit reached. Try again tomorrow.", 3600);
-    }
-    if ((perIp.count ?? 0) >= PER_IP_LIMIT) {
-      return tooMany("Too many requests. Slow down.", 600);
-    }
-
-    // Record the allowed call (best-effort; ignore write errors).
-    await db.from("ai_usage").insert({ id: crypto.randomUUID(), ip, route });
-    return null;
+      // Record the allowed call, in the same transaction as the count.
+      const recorded = await ledger.from("ai_usage").insert({ id: crypto.randomUUID(), ip, route });
+      if (recorded.error) throw recorded.error;
+      return null;
+    });
   } catch {
-    return null;
+    return NextResponse.json({ success: false, error: "AI is not available right now. Try again in a minute." }, { status: 503 });
   }
 }

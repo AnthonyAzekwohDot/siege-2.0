@@ -4,10 +4,13 @@ import { FOOD_DATABASE, findFood, calculateNutrition } from "@/lib/food-database
 import { sameOriginGuard, rejectByContentLength, MAX_IMAGE_BYTES } from "@/lib/api-guard";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import type { DetectedFoodItem, PhotoAnalysis } from "@/lib/types";
+import { requireSession } from "@/server/auth";
 
 export async function POST(request: NextRequest) {
   const blocked = sameOriginGuard(request);
   if (blocked) return blocked;
+  const session = await requireSession(request);
+  if (session instanceof NextResponse) return session;
 
   if (rejectByContentLength(request)) {
     return NextResponse.json({ success: false, error: "Image too large or missing length" }, { status: 413 });

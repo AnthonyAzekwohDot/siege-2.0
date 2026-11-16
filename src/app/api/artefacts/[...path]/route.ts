@@ -1,4 +1,5 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { requireSession } from "@/server/auth";
 import { get } from "@vercel/blob";
 
 // One artefact photo from the private Blob store. Paths are random and never reused, so a browser may
@@ -8,7 +9,9 @@ export const dynamic = "force-dynamic";
 
 const PATH = /^(sessions|benchmarks)\/[0-9a-f-]{36}\.(jpg|png|webp|heic|heif)$/;
 
-export async function GET(_request: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
+export async function GET(request: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
+  const session = await requireSession(request);
+  if (session instanceof NextResponse) return session;
   const path = (await ctx.params).path.join("/");
   if (!PATH.test(path)) return new Response("Not found", { status: 404 });
   const blob = await get(`artefacts/${path}`, { access: "private" }).catch(() => null);

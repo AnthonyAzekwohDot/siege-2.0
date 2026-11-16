@@ -1,6 +1,7 @@
 // Siege 2.0 — Service Worker (Push + Offline Cache)
 
-const CACHE_NAME = "siege-v2";
+// v3 (16 Nov 2026): devices sign in now; a page answered by a redirect to /pair is never cached.
+const CACHE_NAME = "siege-v3";
 const APP_ICON = "/icon-192.png";
 const APP_BADGE = "/icon-192.png";
 
@@ -62,6 +63,7 @@ self.addEventListener("fetch", (event) => {
   if (
     request.method !== "GET" ||
     request.url.includes("/api/") ||
+    request.url.includes("/pair") ||
     request.url.includes("supabase") ||
     request.url.includes("analytics")
   ) {
@@ -72,7 +74,7 @@ self.addEventListener("fetch", (event) => {
     fetch(request)
       .then((response) => {
         // Cache successful responses
-        if (response.ok) {
+        if (response.ok && !response.redirected) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
         }

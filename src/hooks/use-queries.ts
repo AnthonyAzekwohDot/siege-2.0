@@ -247,15 +247,15 @@ export function useLogSet(date: string) {
   return useMutation<
     DailyLog,
     Error,
-    { exerciseName: string; setIndex: number; entry: SetEntry },
+    { exerciseName: string; setIndex: number; entry: SetEntry; requiredSets?: number },
     { previous?: DailyLog }
   >({
     // Serialize all set writes for the day so the read-modify-write of the
     // exercise_logs JSONB can't race and drop a set (last-write-wins).
     scope: { id: `logset-${date}` },
-    mutationFn: ({ exerciseName, setIndex, entry }) =>
-      upsertSet(date, exerciseName, setIndex, entry),
-    onMutate: async ({ exerciseName, setIndex, entry }) => {
+    mutationFn: ({ exerciseName, setIndex, entry, requiredSets }) =>
+      upsertSet(date, exerciseName, setIndex, entry, requiredSets),
+    onMutate: async ({ exerciseName, setIndex, entry, requiredSets }) => {
       await queryClient.cancelQueries({ queryKey: ["daily-log", date] });
       const previous = queryClient.getQueryData<DailyLog>(["daily-log", date]);
       if (previous) {
@@ -263,7 +263,8 @@ export function useLogSet(date: string) {
         const sets = [...(logs[exerciseName] ?? [])];
         sets[setIndex] = entry;
         logs[exerciseName] = sets;
-        const anyDone = sets.some((s) => s && s.done);
+        // The same rule as the server: done when every prescribed set is done.
+        const anyDone = sets.filter((s) => s && s.done).length >= Math.max(1, requiredSets ?? 1);
         let completed = previous.completed_exercises;
         if (anyDone && !completed.includes(exerciseName)) completed = [...completed, exerciseName];
         else if (!anyDone && completed.includes(exerciseName)) completed = completed.filter((e) => e !== exerciseName);

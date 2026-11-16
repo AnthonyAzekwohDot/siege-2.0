@@ -117,15 +117,20 @@ export async function updateSteps(date: string, steps: number): Promise<DailyLog
 export async function addMeal(date: string, meal: InsertMeal): Promise<DailyLog> {
   const log = await fetchDailyLog(date);
 
+  // A photo meal's macros are the sum of what the photo found, whichever screen logged it (16 Nov 2026:
+  // the Home screen sent them only inside the analysis, so its photo meals counted as zero protein).
+  const items = meal.photoAnalysis?.detectedItems ?? [];
+  const sum = (k: "proteinG" | "carbsG" | "fatG") =>
+    items.length ? Math.round(items.reduce((s, i) => s + (i[k] ?? 0), 0) * 10) / 10 : undefined;
   const newMeal: Meal = {
     id: crypto.randomUUID(),
     name: meal.name,
     calories: meal.calories,
     loggedAt: new Date().toISOString(),
     source: meal.source,
-    proteinG: meal.proteinG,
-    carbsG: meal.carbsG,
-    fatG: meal.fatG,
+    proteinG: meal.proteinG ?? sum("proteinG"),
+    carbsG: meal.carbsG ?? sum("carbsG"),
+    fatG: meal.fatG ?? sum("fatG"),
     photoAnalysis: meal.photoAnalysis,
   };
 
@@ -339,10 +344,13 @@ export async function updateMindEntry(date: string, entryId: string, update: Par
   const updatedEntries = log.entries.map((e) =>
     e.id === entryId ? { ...e, ...update } : e
   );
+  // Closing the block whose timer is running stops that timer as well.
+  const target = log.entries.find((e) => e.id === entryId);
+  const closesRunning = Boolean(update.status && update.status !== "pending" && target && target.blockId === log.active_block_id);
 
   const { data, error } = await supabase
     .from("mind_logs")
-    .update({ entries: updatedEntries })
+    .update(closesRunning ? { entries: updatedEntries, active_block_id: null, timer_started_at: null } : { entries: updatedEntries })
     .eq("date", date)
     .select()
     .single();
@@ -367,9 +375,18 @@ export async function startMindTimer(date: string, blockId: string): Promise<Min
 }
 
 export async function stopMindTimer(date: string): Promise<MindDailyLog> {
+  // The minutes worked are kept (16 Nov 2026): they go onto the running block's entry, which stays
+  // pending so it can still be marked done. Before, stopping simply threw them away.
+  const log = await fetchMindLog(date);
+  const started = log.timer_started_at ? Date.parse(log.timer_started_at) : NaN;
+  const elapsed = Number.isFinite(started) ? Math.max(0, Math.min(600, Math.round((Date.now() - started) / 60000))) : 0;
+  const entries = log.active_block_id && elapsed > 0
+    ? log.entries.map((e) => (e.blockId === log.active_block_id && e.status === "pending" ? { ...e, actualMinutes: (e.actualMinutes ?? 0) + elapsed } : e))
+    : log.entries;
   const { data, error } = await supabase
     .from("mind_logs")
     .update({
+      entries,
       active_block_id: null,
       timer_started_at: null,
     })
@@ -445,6 +462,7 @@ export async function updateUserProfile(update: UpdateUserProfile): Promise<User
     .eq("id", "default-user")
     .select()
     .single();
+  if (!error) await refreshTodaySnapshot();
 
   if (error) {
     // If migration 0002 hasn't run yet, the new optional columns don't exist
@@ -698,7 +716,35 @@ export async function logWeight(date: string, weightKg: number): Promise<DailyLo
     .single();
 
   if (error) throw error;
+  // The latest weigh-in is also the profile's weight (16 Nov 2026), so the protein floor and today's
+  // maintenance follow the real body instead of whatever was typed into Settings months ago.
+  if (date >= localDateStr()) {
+    const p = await supabase.from("user_profiles").update({ weight_kg: Math.round(weightKg), updated_at: new Date().toISOString() }).eq("id", "default-user");
+    if (p.error) throw p.error;
+    await refreshTodaySnapshot();
+  }
   return data as DailyLog;
+}
+
+/**
+ * Today's maintenance and deficit are frozen into a snapshot the first time the day is opened. If the
+ * profile changes before anything is eaten (the real weight entered, a new deficit), that snapshot is
+ * recomputed, so the day is not judged against numbers that were already known to be wrong.
+ */
+async function refreshTodaySnapshot(): Promise<void> {
+  const today = localDateStr();
+  const log = await supabase.from("daily_logs").select("meals").eq("date", today).maybeSingle();
+  if (log.error) throw log.error;
+  if ((log.data?.meals ?? []).length > 0) return;
+  const existing = await supabase.from("daily_nutrition_summaries").select("id").eq("date", today).maybeSingle();
+  if (existing.error) throw existing.error;
+  if (!existing.data) return;
+  const profile = await getUserProfile();
+  const recentWeights = await getWeightHistory(28);
+  const weightForTDEE = calculateWeightEMA(recentWeights.map((r) => r.weight_kg)) ?? profile.weight_kg;
+  const tdee = calculateTDEE(calculateBMR(weightForTDEE, profile.height_cm, profile.age, profile.sex), profile.activity_level);
+  const upd = await supabase.from("daily_nutrition_summaries").update({ tdee_snapshot: tdee, deficit_target_snapshot: profile.deficit_target }).eq("date", today);
+  if (upd.error) throw upd.error;
 }
 
 export async function getWeightHistory(days: number): Promise<{ date: string; weight_kg: number }[]> {
@@ -966,7 +1012,9 @@ export async function upsertSet(
   date: string,
   exerciseName: string,
   setIndex: number,
-  entry: SetEntry
+  entry: SetEntry,
+  /** Today's prescribed sets (deload-adjusted). The exercise counts as done only when this many are done. */
+  requiredSets?: number | null
 ): Promise<DailyLog> {
   const log = await fetchDailyLog(date);
 
@@ -975,8 +1023,12 @@ export async function upsertSet(
   sets[setIndex] = entry;
   logs[exerciseName] = sets;
 
-  // Completion is derived: an exercise is "done" when any of its sets is done.
-  const anyDone = sets.some((s) => s && s.done);
+  // Completion is derived: an exercise is done when every prescribed set is done (one ticked set of
+  // four is not the exercise). A caller that does not say how many sets (an older cached app) keeps the
+  // old rule, any set.
+  const doneCount = sets.filter((s) => s && s.done).length;
+  const need = typeof requiredSets === "number" && Number.isInteger(requiredSets) && requiredSets > 0 ? requiredSets : 1;
+  const anyDone = doneCount >= need;
   let completed = log.completed_exercises;
   if (anyDone && !completed.includes(exerciseName)) {
     completed = [...completed, exerciseName];

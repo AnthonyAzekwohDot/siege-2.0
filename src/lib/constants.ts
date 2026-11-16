@@ -240,8 +240,13 @@ export function getTrainingPhase(
   startDate: string | null | undefined,
   today: string
 ): PhaseInfo {
+  // Before the sprint, training runs as Base week 1 (full sets, no deload), but it is not called Week 1.
   if (!startDate) {
-    return { week: 1, day: 1, phase: "base", label: "Base · Week 1", setMultiplier: 1, isDeload: false };
+    return { week: 1, day: 1, phase: "base", label: "Sprint not started", setMultiplier: 1, isDeload: false };
+  }
+  const until = differenceInCalendarDays(parseISO(startDate), parseISO(today));
+  if (until > 0) {
+    return { week: 1, day: 1, phase: "base", label: `Sprint starts in ${until} day${until === 1 ? "" : "s"}`, setMultiplier: 1, isDeload: false };
   }
 
   const dayIndex = Math.max(0, differenceInCalendarDays(parseISO(today), parseISO(startDate)));

@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { format, addDays, startOfWeek } from "date-fns";
+import { format, addDays, startOfWeek, parseISO } from "date-fns";
+import { useToday } from "@/hooks/use-date";
 
 import * as queries from "@/lib/queries";
 import { WORKOUT_SCHEDULE, getTrainingPhase } from "@/lib/constants";
@@ -33,12 +34,11 @@ const SHORT_DAYS: Record<DayOfWeek, string> = {
   sunday: "Sun",
 };
 
-const STABLE_NOW = new Date();
-const STABLE_WEEK_START = startOfWeek(STABLE_NOW, { weekStartsOn: 1 });
-
-function getDateForDay(day: DayOfWeek): string {
+// The week follows the live date (useToday), so a page left open past midnight moves to the new day
+// and, on a Monday, the new week (16 Nov 2026; it was fixed when the app's code first loaded).
+function getDateForDay(day: DayOfWeek, weekStart: Date): string {
   const dayIndex = DAYS.indexOf(day);
-  return format(addDays(STABLE_WEEK_START, dayIndex), "yyyy-MM-dd");
+  return format(addDays(weekStart, dayIndex), "yyyy-MM-dd");
 }
 
 // ---------- Week Overview ----------
@@ -46,11 +46,14 @@ function getDateForDay(day: DayOfWeek): string {
 function WeekOverview({
   selectedDay,
   onSelectDay,
+  todayDow,
+  weekStart,
 }: {
   selectedDay: DayOfWeek;
   onSelectDay: (day: DayOfWeek) => void;
+  todayDow: DayOfWeek;
+  weekStart: Date;
 }) {
-  const todayDow = format(STABLE_NOW, "EEEE").toLowerCase() as DayOfWeek;
 
   return (
     <div className="flex gap-1.5 overflow-x-auto pb-1">
@@ -76,7 +79,7 @@ function WeekOverview({
               {SHORT_DAYS[day]}
             </span>
             <span className="text-lg font-bold">
-              {format(addDays(STABLE_WEEK_START, DAYS.indexOf(day)), "d")}
+              {format(addDays(weekStart, DAYS.indexOf(day)), "d")}
             </span>
             {isToday && (
               <div
@@ -99,10 +102,15 @@ function WeekOverview({
 
 export default function WorkoutPage() {
   const queryClient = useQueryClient();
-  const todayDow = format(STABLE_NOW, "EEEE").toLowerCase() as DayOfWeek;
+  const todayKey = useToday();
+  const now = useMemo(() => parseISO(todayKey), [todayKey]);
+  const weekStart = useMemo(() => startOfWeek(now, { weekStartsOn: 1 }), [now]);
+  const todayDow = format(now, "EEEE").toLowerCase() as DayOfWeek;
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>(todayDow);
+  // When the day turns, the page turns with it.
+  useEffect(() => setSelectedDay(todayDow), [todayDow]);
 
-  const dateKey = getDateForDay(selectedDay);
+  const dateKey = getDateForDay(selectedDay, weekStart);
 
   const { data: dailyLog, isLoading } = useQuery({
     queryKey: ["daily-log", dateKey],
@@ -177,7 +185,7 @@ export default function WorkoutPage() {
   return (
     <div className="max-w-2xl mx-auto p-4 pb-12 space-y-4">
       {/* ---------- Week Overview ---------- */}
-      <WeekOverview selectedDay={selectedDay} onSelectDay={setSelectedDay} />
+      <WeekOverview selectedDay={selectedDay} onSelectDay={setSelectedDay} todayDow={todayDow} weekStart={weekStart} />
 
       {schedule?.isOptional && (
         <span className="inline-block text-[10px] px-2 py-0.5 rounded-full bg-[hsl(var(--chart-4))/0.15] text-[hsl(var(--chart-4))] font-semibold uppercase">

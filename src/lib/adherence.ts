@@ -1,6 +1,7 @@
 import { addDays, subDays, parseISO, format } from "date-fns";
 import { WORKOUT_SCHEDULE, DEEP_WORK_CATEGORIES } from "@/lib/constants";
 import { defaultProteinFloor, totalProtein } from "@/lib/sprint";
+import { effectiveDeficit } from "@/lib/calculations";
 import type {
   DailyLog,
   DailyNutritionSummary,
@@ -65,8 +66,9 @@ export function computeLineHeld(
   let deficitDetail = "unlogged";
   if (summary && mealsLogged) {
     const net = summary.tdee_snapshot - eaten;
-    deficitHeld = net >= summary.deficit_target_snapshot;
-    deficitDetail = `${Math.round(net)} / ${summary.deficit_target_snapshot}`;
+    const target = effectiveDeficit(summary.tdee_snapshot, summary.deficit_target_snapshot);
+    deficitHeld = net >= target;
+    deficitDetail = `${Math.round(net)} / ${target}`;
   }
 
   // --- Protein floor ---
@@ -277,10 +279,13 @@ export function computeWeeklyVerdict(
 
   let tone: "good" | "mixed" | "bad";
   let verdict: string;
-  if (daysHeld >= 6) {
+  // Proportions of the days counted, so a sprint's first days are judged on themselves: 2 of 2 held
+  // is the line held, where the old fixed counts (6 and 4 of 7) called it broken.
+  const share = totalDays ? daysHeld / totalDays : 0;
+  if (share >= 6 / 7) {
     tone = "good";
     verdict = "The line held.";
-  } else if (daysHeld >= 4) {
+  } else if (share >= 4 / 7) {
     tone = "mixed";
     verdict = "Mostly held. Tighten the slips.";
   } else {

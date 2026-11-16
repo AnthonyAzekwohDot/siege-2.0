@@ -2,11 +2,13 @@
 
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { format, subDays } from "date-fns";
+import { format, subDays, parseISO } from "date-fns";
+import { useToday } from "@/hooks/use-date";
 
 import * as queries from "@/lib/queries";
 import {
   calculateDailyBudget,
+  effectiveDeficit,
   calculateNetDeficit,
   isOnTrack,
 } from "@/lib/calculations";
@@ -40,7 +42,9 @@ import { ProteinBar } from "@/components/sprint/protein-bar";
 
 export default function NutritionPage() {
   const queryClient = useQueryClient();
-  const [today] = useState(() => new Date());
+  // The live date: a page left open past midnight logs to the new day (16 Nov 2026).
+  const todayKey = useToday();
+  const today = useMemo(() => parseISO(todayKey), [todayKey]);
   const dateKey = format(today, "yyyy-MM-dd");
 
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -87,16 +91,20 @@ export default function NutritionPage() {
 
     // Read the day's frozen snapshot so every surface agrees on one TDEE.
     const tdee = nutritionSummary.tdee_snapshot;
-    const deficitTarget = nutritionSummary.deficit_target_snapshot;
+    const deficitTarget = effectiveDeficit(tdee, nutritionSummary.deficit_target_snapshot);
     const totalEaten = dailyLog.meals.reduce((sum, m) => sum + m.calories, 0);
-    const totalExerted = nutritionSummary.exertions.reduce(
-      (sum, e) => sum + e.calories,
-      0
-    );
+    // A walk's steps are already in the day's step count: once steps are logged, walks are not added
+    // again (16 Nov 2026). Display only; activity never changes the budget, it is inside maintenance.
+    const hasSteps = nutritionSummary.exertions.some((e) => e.label === "Steps");
+    const totalExerted = nutritionSummary.exertions
+      .filter((e) => !(hasSteps && /\bWalk$/.test(e.label)))
+      .reduce((sum, e) => sum + e.calories, 0);
     // Activity is already in TDEE: exertion is shown for record only, never added back.
     const budget = calculateDailyBudget(tdee, deficitTarget);
     const netDeficit = calculateNetDeficit(tdee, totalEaten);
-    const onTrack = isOnTrack(netDeficit, deficitTarget);
+    // A day with nothing logged is unlogged, not a day of eating nothing.
+    const logged = dailyLog.meals.length > 0;
+    const onTrack = logged && isOnTrack(netDeficit, deficitTarget);
 
     return {
       tdee,
@@ -105,6 +113,7 @@ export default function NutritionPage() {
       budget,
       netDeficit,
       onTrack,
+      logged,
       deficitTarget,
       remaining: budget - totalEaten,
     };
@@ -119,7 +128,8 @@ export default function NutritionPage() {
       const log = logsHistory.find((l) => l.date === date);
       const summary = nutritionHistory.find((s) => s.date === date);
 
-      if (!log || !summary) {
+      // No meals logged is no data: an empty day must not chart as a full day's deficit.
+      if (!log || !summary || log.meals.length === 0) {
         return { date, deficit: 0, hasData: false };
       }
 
@@ -287,12 +297,14 @@ export default function NutritionPage() {
           {deficitData && (
             <span
               className={`text-xs font-semibold px-2.5 py-1 rounded-full ${
-                deficitData.onTrack
-                  ? "bg-[hsl(var(--chart-3))/0.15] text-[hsl(var(--chart-3))]"
-                  : "bg-[hsl(var(--destructive))/0.15] text-[hsl(var(--destructive))]"
+                !deficitData.logged
+                  ? "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+                  : deficitData.onTrack
+                    ? "bg-[hsl(var(--chart-3))/0.15] text-[hsl(var(--chart-3))]"
+                    : "bg-[hsl(var(--destructive))/0.15] text-[hsl(var(--destructive))]"
               }`}
             >
-              {deficitData.onTrack ? "On Track" : "Off Track"}
+              {!deficitData.logged ? "Nothing logged yet" : deficitData.onTrack ? "On Track" : "Off Track"}
             </span>
           )}
         </div>

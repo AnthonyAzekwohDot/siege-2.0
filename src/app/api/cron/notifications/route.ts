@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import webPush from "web-push";
 import { db } from "@/server/db";
+import { WORKOUT_SCHEDULE } from "@/lib/constants";
 
 const VAPID_PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY!;
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY!;
@@ -23,16 +24,9 @@ function ensureVapid() {
   vapidReady = true;
 }
 
-// Workout schedule focus by day (0=Sunday, 1=Monday, ... 6=Saturday)
-const WORKOUT_FOCUS: Record<number, string> = {
-  0: "Rest Walk",
-  1: "Chest + Front Delts + Core",
-  2: "Walk Only (Active Recovery)",
-  3: "Shoulders + Upper Chest + Obliques",
-  4: "Walk Only (Metabolic Day)",
-  5: "Back + Chest Density + Core",
-  6: "Optional Light Sculpting or Walk Only",
-};
+// The day's workout comes from the programme itself (WORKOUT_SCHEDULE), the one the Workout page
+// shows. A separate copy here had drifted to an older programme (16 Nov 2026).
+const DAY_NAMES = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const;
 
 async function sendToAllSubscriptions(payload: string): Promise<number> {
   ensureVapid();
@@ -87,8 +81,9 @@ export async function GET(request: NextRequest) {
     new Date().toLocaleString("en-US", { timeZone: "Africa/Lagos" })
   );
   const dayOfWeek = now.getDay();
-  const focus = WORKOUT_FOCUS[dayOfWeek] || "Training Day";
-  const isRestDay = [0, 2, 4].includes(dayOfWeek);
+  const plan = WORKOUT_SCHEDULE.find((d) => d.day === DAY_NAMES[dayOfWeek]);
+  const focus = plan?.focus ?? "Training Day";
+  const isRestDay = plan?.isRestDay ?? false;
 
   // Daily cron sends morning notifications (workout + weigh-in)
   // Intra-day reminders (meals, water, tonight lock) are handled client-side

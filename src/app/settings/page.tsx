@@ -9,6 +9,7 @@ import type { UpdateUserProfile } from "@/lib/types";
 import { getSprintProgress, defaultProteinFloor } from "@/lib/sprint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { DevicesCard } from "@/components/settings/devices-card";
 import {
   subscribeToPush,
   unsubscribeFromPush,
@@ -132,10 +133,12 @@ export default function SettingsPage() {
     },
   });
 
+  // The optional sprint fields can be cleared: null is sent for them, and saved.
+  const CLEARABLE = new Set(["sprint_start_date", "goal_weight_kg", "protein_floor_g"]);
   const handleSave = () => {
-    // Never persist a blank/undefined field (would zero-out BMR/TDEE inputs).
+    // Never persist a blank required field (it would zero the maintenance inputs); a cleared optional one is kept as null.
     const clean = Object.fromEntries(
-      Object.entries(form).filter(([, v]) => v !== null && v !== undefined)
+      Object.entries(form).filter(([k, v]) => v !== undefined && (v !== null || CLEARABLE.has(k)))
     ) as UpdateUserProfile;
     saveMutation.mutate(clean);
   };
@@ -411,7 +414,7 @@ export default function SettingsPage() {
           )}
           {notifPermission === "granted" && notifEnabled && (
             <p className="text-xs text-[hsl(var(--chart-3))] mt-2 px-1">
-              You will receive reminders for weigh-ins, meals, water, and workouts.
+              The day&rsquo;s workout and weigh-in reminder arrives at 06:00, Lagos time. Meal, water and tonight check-in reminders come only while Siege is open.
             </p>
           )}
         </div>
@@ -458,6 +461,9 @@ export default function SettingsPage() {
           Saved successfully
         </p>
       )}
+
+      {/* ---------- Devices (signed in) ---------- */}
+      <DevicesCard />
 
       {saveMutation.isError && (
         <p className="text-center text-sm text-[hsl(var(--destructive))]">

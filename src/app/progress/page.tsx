@@ -519,9 +519,13 @@ export default function ProgressPage() {
   );
   const weeklyVerdict = useMemo(() => {
     if (!userProfile || !allLogs) return null;
+    // Only sprint days are judged: no verdict before Day 1, and a first week counts only its own days.
+    const start = userProfile.sprint_start_date;
+    if (!start) return null;
     const dates = Array.from({ length: 7 }, (_, i) =>
       format(subDays(today, 6 - i), "yyyy-MM-dd")
-    );
+    ).filter((d) => d >= start);
+    if (!dates.length) return null;
     return computeWeeklyVerdict(dates, allLogs, summaries ?? [], mindLogs ?? [], userProfile);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userProfile, allLogs, summaries, mindLogs, todayKey]);

@@ -24,8 +24,10 @@ export function Providers({ children }: { children: ReactNode }) {
             // deliberate next step; we do NOT persist optimistic writes here,
             // so the UI never claims a save that did not happen.)
             networkMode: "offlineFirst",
-            retry: 3,
-            retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 30000),
+            // No automatic retries for writes (16 Nov 2026): a save that reached the server but lost its
+            // answer would run twice, adding a meal again or flipping a walk back. A write made offline
+            // still waits and goes once on reconnect; one that fails mid-flight shows its error instead.
+            retry: 0,
           },
         },
       })
