@@ -1,4 +1,4 @@
-import { supabase } from "@/lib/supabase";
+import { savePushSubscription, deletePushSubscription } from "@/lib/queries";
 
 const VAPID_PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY!;
 
@@ -76,26 +76,13 @@ export async function subscribeToPush(): Promise<PushSubscription | null> {
   }
 }
 
-// ============ Save to Supabase ============
+// ============ Save on the server ============
 
 async function saveSubscription(subscription: PushSubscription): Promise<void> {
   const raw = subscription.toJSON();
-  const endpoint = raw.endpoint!;
-  const keys_p256dh = raw.keys?.p256dh ?? "";
-  const keys_auth = raw.keys?.auth ?? "";
-
-  const { error } = await supabase.from("push_subscriptions").upsert(
-    {
-      id: crypto.randomUUID(),
-      endpoint,
-      keys_p256dh,
-      keys_auth,
-      created_at: new Date().toISOString(),
-    },
-    { onConflict: "endpoint" }
-  );
-
-  if (error) {
+  try {
+    await savePushSubscription(raw.endpoint!, raw.keys?.p256dh ?? "", raw.keys?.auth ?? "");
+  } catch (error) {
     console.error("Failed to save push subscription:", error);
     throw error;
   }
@@ -112,12 +99,9 @@ export async function unsubscribeFromPush(): Promise<void> {
 
     await subscription.unsubscribe();
 
-    const { error } = await supabase
-      .from("push_subscriptions")
-      .delete()
-      .eq("endpoint", endpoint);
-
-    if (error) {
+    try {
+      await deletePushSubscription(endpoint);
+    } catch (error) {
       console.error("Failed to remove push subscription:", error);
     }
   }

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { db as server } from "@/server/db";
 
 // Real rate limiting for the unauthenticated OpenAI routes, on top of the
 // same-origin guard. Two ceilings:
@@ -8,9 +8,9 @@ import { createClient } from "@supabase/supabase-js";
 //     speed-bump, not a hard control.
 //   - global daily cap: the money backstop — once the whole app has made N
 //     OpenAI calls in 24h, further calls are refused regardless of IP.
-// Backed by Supabase. The ai_usage table is APPEND-ONLY (migration 0002 RLS:
-// read + insert, never delete/update), so the public anon key cannot wipe the
-// log to reset the cap. The limiter fails OPEN on any DB error so a glitch never
+// Backed by Siege's own database, which only the server can reach (since 16 Nov 2026,
+// when the data moved from Supabase to Neon), so nobody outside can wipe the log to reset
+// the cap. The limiter fails OPEN on any DB error so a glitch never
 // bricks the owner's own use; the guaranteed financial stop is the hard monthly
 // cap set on the OpenAI account dashboard, which no client can touch.
 
@@ -18,9 +18,8 @@ const PER_IP_LIMIT = 20;
 const PER_IP_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 const GLOBAL_DAILY_LIMIT = 200; // total AI calls / 24h across all IPs (money cap)
 
-const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const key = process.env.SUPABASE_SERVICE_ROLE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-const db = url && key ? createClient(url, key, { auth: { persistSession: false } }) : null;
+// The usage log lives in Siege's own database, reached only from the server.
+const db = process.env.DATABASE_URL ? server : null;
 
 function clientIp(request: NextRequest): string {
   // Prefer x-real-ip (set by Vercel's edge to the true client IP) over the
