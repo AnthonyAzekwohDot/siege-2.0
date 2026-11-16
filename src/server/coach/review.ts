@@ -39,7 +39,7 @@ Write:
 - verdict: one or two sentences, the overall call on the session and the one fact that shows it best.
 - lifts: one entry per lift in THE SESSION, in its order, name exactly as written there: one sentence, your call on that lift.
 - nextTime: one to three short actions for his next session, the most important first.
-- spoken: what the voice coach says aloud at the end of the session: two or three short sentences, under 50 words in all, the verdict and the first action. Written for the ear: no symbols, no brackets, no abbreviations ("kilos", not "kg"). Never mention his body weight, food, health or medication: it is read out by a speech service.
+- spoken: what the voice coach says aloud at the end of the session: two or three short sentences, under 50 words in all, the verdict and the first action. Written for the ear: no symbols, no brackets, no abbreviations ("kilos", not "kg"), a decimal as digits ("17.5 kilos"). Never mention his body weight, food, health or medication: it is read out by a speech service.
 
 For every field: use only numbers that appear in THE SESSION or CONTEXT, and in a lift's sentence only that lift's own numbers. Write each as digits ("1 set", "3 sets", never "one set" or "three sets"). No percentages and no clock times: "95 seconds", not "1:35". British English. Never use a dash of any kind: use a comma or a full stop. Calm and direct, plain sentences, no headings or lists inside a field. No praise for its own sake, no hype, no guilt, no streak talk. You are not a doctor: if the log suggests pain or injury, say to stop and get it checked, nothing more.`;
 
@@ -104,7 +104,8 @@ function checked(out: z.infer<typeof Out>, facts: SessionFacts, allowed: Set<num
     if ("line" in c) nextTime.push(c.line);
     else dropped.push(`next ${i + 1}: ${c.dropped}`);
   }
-  const s = spokenCheck(out.spoken, allowed, { chars: 360, words: 60 }, true, true);
+  // 320 characters: the most /api/voice/say will speak.
+  const s = spokenCheck(out.spoken, allowed, { chars: 320, words: 60 }, true, true);
   if (!("line" in s)) dropped.push(`spoken: ${s.dropped}`);
   return { verdict, lifts, nextTime, spoken: "line" in s ? s.line : null, dropped, setsDone: facts.setsDone, writtenAt: new Date().toISOString() };
 }

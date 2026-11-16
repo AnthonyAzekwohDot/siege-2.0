@@ -15,8 +15,11 @@ const asDigits = (t: string) =>
   t
     .replace(new RegExp(`\\b(${TENS_RE})[\\s-]+(one|two|three|four|five|six|seven|eight|nine)\\b`, "gi"), (_, a: string, b: string) => String(TENS[a.toLowerCase()] + UNITS[b.toLowerCase()]))
     .replace(new RegExp(`\\b(${TENS_RE})\\b`, "gi"), (w: string) => String(TENS[w.toLowerCase()]))
-    .replace(new RegExp(`\\b(${UNITS_RE})\\b`, "gi"), (w: string) => String(UNITS[w.toLowerCase()]));
-const PRIVATE = /asthma|inhaler|medic|body ?weight|weigh-?in|\bweigh\b|goal weight/i;
+    .replace(new RegExp(`\\b(${UNITS_RE})\\b`, "gi"), (w: string) => String(UNITS[w.toLowerCase()]))
+    // "17 and a half kilos" is 17.5, as the facts write it; never 17.
+    .replace(/\b(\d+) and a half\b/gi, "$1.5");
+// His own weight, health and medicines. "Bodyweight", one word, is a kind of exercise (Dead Bug, push-ups) and is fine.
+const PRIVATE = /asthma|inhaler|medic|body weight|weigh-?in|\bweigh\b|goal weight/i;
 
 export type Checked = { line: string } | { dropped: string };
 

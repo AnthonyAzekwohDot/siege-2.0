@@ -34,9 +34,10 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const TONE = Buffer.from(readFileSync(new URL("../scripts/fixtures/tone.mp3.b64", import.meta.url), "utf8").trim(), "base64");
 
 // ── Stand-ins ──
-const stub = { reviews: [], reviewAt: [], scripts: [], reviewBad: false, reviewDelay: 0, fail: 0 };
-// Numbers as words, as a model writing for the ear may: read as 12 and 10, both the day's own, so it is said.
-const GOOD_SPOKEN = "Strong session. Every Romanian deadlift set reached twelve, so next time add 2.5 kilos and start at ten.";
+const stub = { reviews: [], reviewAt: [], scripts: [], reviewBad: false, reviewDelay: 0, fail: 0, longSpoken: false };
+// As a model writing for the ear may: words for 12 and 10, "17 and a half" for the app's own 17.5 (17 alone
+// is in none of these facts), and "bodyweight", the exercise kind, which is not private. All said.
+const GOOD_SPOKEN = "Strong session. Every Romanian deadlift set reached twelve, so next time go to 17 and a half kilos and start at ten. Keep the bodyweight core work as it is.";
 const server = createServer((rq, res) => {
   let body = "";
   rq.on("data", (d) => (body += d));
@@ -60,7 +61,7 @@ const server = createServer((rq, res) => {
         const done = user.match(/Done: (\d+) of (\d+) planned sets/);
         answer = stub.reviewBad
           ? {
-              verdict: `${done?.[1]} of ${done?.[2]} planned sets done.`,
+              verdict: `${done?.[1]} of ${done?.[2]} planned sets done, so go to 18 and a half kilos next time.`,
               lifts: names.map((n) => ({ name: n, call: n === "DB Walking Lunge" ? "Add thirty seven reps next time." : n === "Dead Bug" ? "Hold 15 kg on it next time." : "Steady work." })),
               nextTime: ["Do 23 sets.", "Rest the full 90 seconds between sets.", "Add 10% more reps."],
               spoken: "Great session, twenty three more sets next time.",
@@ -69,7 +70,8 @@ const server = createServer((rq, res) => {
               verdict: `A strong session — ${done?.[1]} of ${done?.[2]} planned sets done, with 6 more reps on the goblet squat than last time.`,
               lifts: names.map((n) => ({ name: n, call: n === "DB Romanian Deadlift" ? "Every set reached 12, so the load goes up next time." : "Solid work at a steady effort." })),
               nextTime: ["Add 2.5 kg to the Romanian deadlift and start at 10 reps.", "Hold 15 kg on the goblet squat and chase 12 on every set."],
-              spoken: GOOD_SPOKEN,
+              // Long words: past 320 characters (the old cap was 360) while under the 60 word limit.
+              spoken: stub.longSpoken ? `${GOOD_SPOKEN} ${"Concentrate thoroughly throughout, maintaining consistently deliberate, controlled repetitions. ".repeat(2)}`.trim() : GOOD_SPOKEN,
             };
       } else {
         stub.scripts.push(j);
@@ -367,6 +369,7 @@ try {
   check("a percentage, a number the app never worked out, is not shown", !/10%/.test(badText) && stored?.dropped?.includes("next 3: percentage"), JSON.stringify(stored?.dropped));
   check("a number written in words is checked like digits: twenty three, never given, is not spoken", stored?.spoken === null && stored.dropped.includes("spoken: number 23"), JSON.stringify(stored?.dropped));
   check("the rest of that review stands", /Rest the full 90 seconds between sets\./.test(badText) && /Steady work\./.test(badText), badText.slice(0, 160));
+  check("18 and a half is read as 18.5, not 18, so a load the app never gave is not shown, and the app's own count stands in", stored?.dropped?.includes("verdict: number 18.5") && /^18 of 18 planned sets done\.$/.test(stored.verdict), `${stored?.verdict} | ${JSON.stringify(stored?.dropped)}`);
   stub.reviewBad = false;
 
   // At most four a day.
@@ -389,9 +392,13 @@ try {
   await db.query("update session_review set generations = 0 where day = $1", [today]);
   await bumpASet(16);
   stub.reviewDelay = 1500;
+  stub.longSpoken = true;
   const calls = stub.reviews.length;
   const both = await Promise.all([post("/api/coach/review", { date: today }, { cookie }), wait(150).then(() => post("/api/coach/review", { date: today }, { cookie }))].map((p) => p.then((r) => r.json())));
   stub.reviewDelay = 0;
+  stub.longSpoken = false;
+  const longOne = (await db.query("select review from session_review where day = $1", [today])).rows[0]?.review;
+  check("a spoken close longer than the voice will say (320 characters) is not spoken", longOne?.spoken === null && longOne.dropped.includes("spoken: length"), JSON.stringify(longOne?.dropped));
   check("two requests at once: one review written, the other told one is under way, one call paid", stub.reviews.length === calls + 1 && both.filter((v) => v.pending).length === 1 && both.filter((v) => v.review && !v.stale && !v.pending).length === 1, `${stub.reviews.length - calls} calls | ${JSON.stringify(both.map((v) => ({ pending: v.pending, stale: v.stale, has: Boolean(v.review) })))}`);
   const gen0 = (await db.query("select generations from session_review where day = $1", [today])).rows[0].generations;
   await bumpASet(17);
