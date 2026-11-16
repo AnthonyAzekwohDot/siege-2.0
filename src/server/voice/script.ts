@@ -58,20 +58,22 @@ function allowedNumbers(p: PlanExercise): Set<number> {
 
 /** A line is spoken only if it keeps to the rules above. Its numbers must be the plan's own (or a few
  *  seconds of tempo, "3 seconds down"); one that breaks a rule is dropped, and the plain line is said. */
-function clean(line: string, p: PlanExercise): string | null {
+function clean(line: string, p: PlanExercise): { line: string } | { dropped: string } {
   const t = line.replace(/\s*[\u2013\u2014]\s*/g, ", ").replace(/\s+/g, " ").trim();
-  if (!t || t.length > 260 || t.split(" ").length > 45) return null;
-  if (/[()\/;%&+=<>#*_]/.test(t)) return null;
-  if (/asthma|inhaler|medic|body ?weight|weigh-?in|\bweigh\b|goal weight/i.test(t)) return null;
+  if (!t || t.length > 260 || t.split(" ").length > 45) return { dropped: "length" };
+  const symbol = t.match(/[()\/;%&+=<>#*_]/);
+  if (symbol) return { dropped: `symbol ${symbol[0]}` };
+  if (/asthma|inhaler|medic|body ?weight|weigh-?in|\bweigh\b|goal weight/i.test(t)) return { dropped: "private" };
   const ok = allowedNumbers(p);
   for (const m of t.matchAll(/(\d+(?:\.\d+)?)(\s+seconds?\b)?/gi)) {
     const n = Number(m[1]);
-    if (m[2] ? n > 10 : !ok.has(n)) return null;
+    if (m[2] ? n > 10 : !ok.has(n)) return { dropped: `number ${m[0].trim()}` };
   }
-  return t;
+  return { line: t };
 }
 
-export type ScriptResult = { lines: Record<string, string>; cost: number } | { lines: null; reason: string };
+/** `dropped` names each exercise whose line broke a rule, and the rule: the phone says the plain line there. */
+export type ScriptResult = { lines: Record<string, string>; dropped: Record<string, string>; cost: number } | { lines: null; reason: string };
 
 export async function writeScript(tz: string, plan: PlanExercise[]): Promise<ScriptResult> {
   let prepared: { system: { type: "text"; text: string }[]; user: string; usageId: string; reserve: number };
@@ -110,12 +112,17 @@ export async function writeScript(tz: string, plan: PlanExercise[]): Promise<Scr
     if (refused || !msg.parsed_output) return { lines: null, reason: "The coach wrote no lines this time; the set calls carry the session." };
     const byName = new Map(plan.map((p) => [p.name, p]));
     const lines: Record<string, string> = {};
+    const dropped: Record<string, string> = {};
     for (const e of msg.parsed_output.exercises) {
       const p = byName.get(e.name);
-      const line = p ? clean(e.line, p) : null;
-      if (line) lines[e.name] = line;
+      if (!p) continue;
+      const c = clean(e.line, p);
+      if ("line" in c) lines[e.name] = c.line;
+      else dropped[e.name] = c.dropped;
     }
-    return { lines, cost };
+    for (const p of plan) if (!(p.name in lines) && !(p.name in dropped)) dropped[p.name] = "missing";
+    if (Object.keys(dropped).length) console.log("[siege] voice: lines dropped", JSON.stringify(dropped));
+    return { lines, dropped, cost };
   } catch (e) {
     const charge = failureCharge(e, prepared.reserve);
     await settle(prepared.usageId, { model: MODEL, cost: charge.cost, ok: false, error: e instanceof Error ? `${e.name}: ${e.message}`.slice(0, 300) : "error", note: charge.note }).catch(() => {});

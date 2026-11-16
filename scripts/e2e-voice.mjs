@@ -143,7 +143,7 @@ try {
     const full = await post("/api/voice/script", { plan: planFor(monday) }, { cookie, "x-tz": "Africa/Lagos" });
     const fj = await full.json();
     stub.badFor = null;
-    check("a line with numbers Claude made up is dropped; the rest are kept", full.status === 200 && fj.lines && !("DB Walking Lunge" in fj.lines) && "Goblet Squat" in fj.lines, JSON.stringify(fj.lines ?? fj).slice(0, 160));
+    check("a line with numbers Claude made up is dropped, and says why; the rest are kept", full.status === 200 && fj.lines && !("DB Walking Lunge" in fj.lines) && "Goblet Squat" in fj.lines && /^number /.test(fj.dropped?.["DB Walking Lunge"] ?? ""), JSON.stringify(fj.dropped ?? fj).slice(0, 160));
     await db.query("delete from coach_usage");
     stub.claude.length = 0;
   }
