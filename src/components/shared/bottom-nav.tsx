@@ -25,6 +25,7 @@ export function BottomNav() {
   if (pathname === "/pair") return null;
 
   return (
+    // z-50. Every modal layer (dialogs, sheets, the camera) is z-[60], so the nav never covers their buttons.
     <nav className="glass-nav fixed left-0 right-0 z-50 bottom-[calc(1rem+env(safe-area-inset-bottom))]">
       <div className="flex items-center justify-around px-2 pt-1.5 pb-0.5">
         {tabs.map(({ href, label, icon: Icon }) => {

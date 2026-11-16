@@ -78,7 +78,7 @@ export function FoodCamera({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black flex flex-col">
+    <div className="fixed inset-0 z-[60] bg-black flex flex-col">
       {/* Close button */}
       <button
         onClick={onClose}

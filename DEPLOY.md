@@ -3,7 +3,7 @@
 **Production is deployed from a local clone with the CLI** (`~/dev/siege-2.0`). The Vercel project `siege-2.0` (team `anthonys-projects-09dd0659`) has no Git link: merging on GitHub deploys nothing.
 
 1. `npx tsc --noEmit -p .` is clean and `npm run build` passes.
-2. Tests, against a **local copy** of the database, never production (Vercel connected the same Neon database to production, preview and development): `createdb -h localhost -p 54329 -U postgres siege`, load an export, `DATABASE_URL=postgresql://postgres@localhost:54329/siege node scripts/migrate.mjs`, then `node scripts/e2e-port.mjs` (41 checks), `node scripts/e2e-hardening.mjs` (a stand-in Claude API, nothing billed) and `node scripts/e2e-review.mjs` (set `ANTHROPIC_API_KEY` for its two real coach questions, about 6 cents). Each prints `N/N passed`; use a fresh copy for each, since they change the data.
+2. Tests, against a **local copy** of the database, never production (Vercel connected the same Neon database to production, preview and development): `createdb -h localhost -p 54329 -U postgres siege`, load an export, `DATABASE_URL=postgresql://postgres@localhost:54329/siege node scripts/migrate.mjs`, then `node scripts/e2e-port.mjs` (41 checks), `node scripts/e2e-hardening.mjs` (a stand-in Claude API, nothing billed), `node scripts/e2e-ui-writes.mjs` (every write made through the screens, failing on any refused request) and `node scripts/e2e-review.mjs` (set `ANTHROPIC_API_KEY` for its two real coach questions, about 6 cents). Each prints `N/N passed`; use a fresh copy for each, since they change the data.
 3. Migrations first, if any are new: `DATABASE_URL=<DATABASE_URL_UNPOOLED from .env.local> node scripts/migrate.mjs`. They are additive, so the running deployment keeps working.
 4. `vercel deploy --prod --scope anthonys-projects-09dd0659`.
 5. Check, with `CRON_SECRET`: `/api/cron/coach-probe` answers `ok: true` and its `key` matches `shasum -a 256 < ~/.config/atelier/anthropic.key | cut -c1-8`. Without a session, `POST /api/data` answers 401 and `/` redirects to `/pair`.
@@ -40,6 +40,9 @@ The link works once, for 30 minutes, and is never printed. The iPhone's installe
 `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are no longer read and can be removed.
 
 ## Traps
+
+- **Old deployments share the database.** Each one's own address (`siege-20-<id>-anthonys-projects-09dd0659.vercel.app`) runs its own code against the same Neon data. They are behind Vercel Authentication (Standard Protection), checked 401 on 16 Nov 2026. If that protection is ever turned off, delete superseded deployments first.
+- **Every modal layer is `z-[60]`, above the nav (`z-50`).** At the same z-index the nav, coming later in the page, covered the bottom of sheets (the Mind Save button, Custom meal).
 
 - **Vercel CLI 56 `env add` stores an empty value.** Set variables through the REST API.
 - **`.env.local` quotes its values.** A script that reads it must strip the quotes, or a good token reads as refused (Next strips them itself).
