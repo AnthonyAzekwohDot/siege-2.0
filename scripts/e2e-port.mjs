@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 const req = createRequire("/Users/anthonyazekwoh/dev/atelier/package.json");
 const { webkit, chromium } = req("playwright-core");
 const pg = req("pg");
@@ -35,10 +36,18 @@ for (let i = 0; i < 60; i++) {
 }
 const db = new pg.Client({ connectionString: DB });
 await db.connect();
+// Sign in, as a device would since 16 Nov 2026: a code, then the session cookie on every request.
+const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const pairCode = Array.from({ length: 8 }, () => ALPHABET[Math.floor(Math.random() * 32)]).join("");
+await db.query("insert into pairing_code (code_hash, expires_at) values ($1, now() + interval '10 minutes')", [createHash("sha256").update(pairCode).digest("base64url")]);
+const paired = await fetch(`${BASE}/api/auth/pair`, { method: "POST", headers: { "content-type": "application/json", origin: BASE }, body: JSON.stringify({ code: pairCode, label: "e2e-port" }) });
+const cookie = (paired.headers.get("set-cookie") ?? "").split(";")[0];
+if (!cookie.startsWith("siege_session=")) throw new Error(`could not sign in: ${paired.status}`);
 const uploaded = [];
 try {
+  await (async () => {
   // The guards.
-  const rpc = (fn, args, headers = {}) => fetch(`${BASE}/api/data`, { method: "POST", headers: { "content-type": "application/json", origin: BASE, "x-tz": "Africa/Lagos", ...headers }, body: JSON.stringify({ fn, args }) });
+  const rpc = (fn, args, headers = {}) => fetch(`${BASE}/api/data`, { method: "POST", headers: { "content-type": "application/json", origin: BASE, "x-tz": "Africa/Lagos", cookie, ...headers }, body: JSON.stringify({ fn, args }) });
   check("a request from another site is refused", (await rpc("getUserProfile", [], { origin: "https://evil.example" })).status === 403);
   check("a function that is not on the list is refused", (await rpc("constructor", [])).status === 400);
 
@@ -107,7 +116,7 @@ try {
 
   // The rate limiter counts through the server database (the OpenAI call itself fails without a key here).
   const before = (await db.query("select count(*)::int as n from ai_usage")).rows[0].n;
-  const food = await fetch(`${BASE}/api/analyze-food`, { method: "POST", headers: { "content-type": "application/json", origin: BASE }, body: JSON.stringify({ imageBase64: "/9j/4AAQSkZJRgABAQAAAQABAAD" }) });
+  const food = await fetch(`${BASE}/api/analyze-food`, { method: "POST", headers: { "content-type": "application/json", origin: BASE, cookie }, body: JSON.stringify({ imageBase64: "/9j/4AAQSkZJRgABAQAAAQABAAD" }) });
   const afterAi = (await db.query("select count(*)::int as n from ai_usage")).rows[0].n;
   check("the AI rate limiter counts through the server database and records the call", afterAi === before + 1 && food.status >= 400, `${before} -> ${afterAi}, route answered ${food.status}`);
 
@@ -116,31 +125,32 @@ try {
   const form = new FormData();
   form.append("file", new Blob([png], { type: "image/png" }), "photo");
   form.append("prefix", "sessions");
-  const up = await fetch(`${BASE}/api/artefacts`, { method: "POST", body: form, headers: { origin: BASE } });
+  const up = await fetch(`${BASE}/api/artefacts`, { method: "POST", body: form, headers: { origin: BASE, cookie } });
   const upJ = await up.json();
   if (upJ.url) uploaded.push(upJ.url);
   check("a photo is accepted and given an address on the app", up.status === 200 && /^\/api\/artefacts\/sessions\/[0-9a-f-]{36}\.png$/.test(upJ.url ?? ""), upJ.url ?? upJ.error);
-  const shown = await fetch(`${BASE}${upJ.url}`);
+  const shown = await fetch(`${BASE}${upJ.url}`, { headers: { cookie } });
   const bytes = Buffer.from(await shown.arrayBuffer());
   check("and served back, byte for byte", shown.status === 200 && shown.headers.get("content-type") === "image/png" && bytes.equals(png), `${shown.status} ${shown.headers.get("content-type")}`);
-  check("an address outside the photo store is not served", (await fetch(`${BASE}/api/artefacts/..%2F..%2Fsecret`)).status === 404);
-  const cross = await fetch(`${BASE}/api/artefacts`, { method: "POST", body: form, headers: { origin: "https://evil.example" } });
+  check("an address outside the photo store is not served", (await fetch(`${BASE}/api/artefacts/..%2F..%2Fsecret`, { headers: { cookie } })).status === 404);
+  const cross = await fetch(`${BASE}/api/artefacts`, { method: "POST", body: form, headers: { origin: "https://evil.example", cookie } });
   check("an upload from another site is refused", cross.status === 403);
 
   // Every page, both engines, phone width: no errors, the data on screen.
   for (const [name, eng, opts] of [["webkit", webkit, {}], ["chrome", chromium, { channel: "chrome" }]]) {
     const b = await eng.launch(opts);
     const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, timezoneId: "Africa/Lagos" });
+    await ctx.addCookies([{ name: "siege_session", value: cookie.split("=")[1], domain: "localhost", path: "/", httpOnly: true, sameSite: "Lax" }]);
     for (const path of ["/", "/nutrition", "/mind", "/progress", "/schedule", "/settings"]) {
       const page = await ctx.newPage();
       const errors = [];
       const failed = [];
       const missing = [];
       page.on("pageerror", (e) => errors.push(String(e).slice(0, 120)));
-      page.on("console", (m) => m.type() === "error" && !/favicon|manifest|serviceWorker|sw\.js/i.test(m.text()) && errors.push(m.text().slice(0, 120)));
+      page.on("console", (m) => m.type() === "error" && !/favicon/i.test(m.location()?.url ?? "") && !/favicon|manifest|serviceWorker|sw\.js/i.test(m.text()) && errors.push(m.text().slice(0, 120)));
       page.on("response", (r) => {
         if (r.url().includes("/api/data") && r.status() !== 200) failed.push(r.status());
-        if (r.status() === 404) missing.push(new URL(r.url()).pathname);
+        if (r.status() === 404 && !r.url().endsWith("/favicon.ico")) missing.push(new URL(r.url()).pathname);
       });
       await page.goto(`${BASE}${path}`, { waitUntil: "networkidle" }).catch(() => {});
       await wait(600);
@@ -150,12 +160,20 @@ try {
     }
     await b.close();
   }
+  })().catch((e) => {
+    results.push(false);
+    console.log(`FAIL  the run stopped: ${e?.stack?.split("\n").slice(0, 3).join(" | ") ?? e}`);
+  });
 } finally {
   for (const u of uploaded) await del(u.replace(/^\/api\//, ""), { token: blobToken }).catch(() => {});
   const left = blobToken ? (await list({ prefix: "artefacts/", token: blobToken })).blobs.length : -1;
   console.log(`test photos left in the store: ${left}`);
   await db.end();
+  // A server still writing after this script exits would find its output pipe closed and spin on the
+  // broken-pipe errors; so it is stopped, and killed if it does not stop.
   app.kill("SIGTERM");
+  for (let i = 0; i < 20 && app.exitCode === null && app.signalCode === null; i++) await new Promise((r) => setTimeout(r, 150));
+  if (app.exitCode === null && app.signalCode === null) app.kill("SIGKILL");
   const failed = results.filter((r) => !r).length;
   console.log(`${results.length - failed}/${results.length} passed`);
   const errs = (log.match(/\[siege\][^\n]*/g) ?? []).slice(-5);

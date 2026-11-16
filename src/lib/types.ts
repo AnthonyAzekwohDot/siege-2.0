@@ -345,6 +345,8 @@ export const updateUserProfileSchema = z.object({
   sprint_start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   goal_weight_kg: z.number().min(30).max(300).nullable().optional(),
   protein_floor_g: z.number().min(0).max(500).nullable().optional(),
+  coach_enabled: z.boolean().optional(),
+  coach_cap_cents: z.number().int().min(0).max(100000).optional(),
 });
 
 export type InsertMeal = z.infer<typeof insertMealSchema>;

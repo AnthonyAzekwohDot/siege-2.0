@@ -21,6 +21,8 @@ const tabs = [
 
 export function BottomNav() {
   const pathname = usePathname();
+  // The sign-in page has nowhere to go until the device is signed in.
+  if (pathname === "/pair") return null;
 
   return (
     <nav className="glass-nav fixed left-0 right-0 z-50 bottom-[calc(1rem+env(safe-area-inset-bottom))]">

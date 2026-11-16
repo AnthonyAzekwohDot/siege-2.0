@@ -5,7 +5,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { useToday } from "@/hooks/use-date";
 import Link from "next/link";
-import { Dumbbell, ChevronRight } from "lucide-react";
+import { Dumbbell, ChevronRight, MessageCircle } from "lucide-react";
 
 import * as queries from "@/lib/queries";
 import { calculateDailyBudget } from "@/lib/calculations";
@@ -402,6 +402,52 @@ export default function DashboardPage() {
         projection={projection}
       />
 
+      {/* ---------- Today's Workout (summary → Workout tab), first: the day's main action (16 Nov 2026) ---------- */}
+      {todaySchedule && (
+        <Link
+          href="/schedule"
+          className="glass-card flex items-center gap-4 p-5 active:scale-[0.99] transition-transform"
+        >
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--chart-2))/0.15]">
+            <Dumbbell className="h-5 w-5 text-[hsl(var(--chart-2))]" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-semibold uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+              Today&apos;s Workout
+            </h3>
+            <p className="truncate text-base font-bold text-[hsl(var(--foreground))]">
+              {todaySchedule.focus}
+            </p>
+            <p className="text-xs text-[hsl(var(--muted-foreground))]">
+              {workoutProgress.total === 0
+                ? "Rest day, the work is the walk"
+                : workoutProgress.done >= workoutProgress.total
+                  ? "Done, line held"
+                  : `${workoutProgress.done}/${workoutProgress.total} done, tap to log`}
+            </p>
+          </div>
+          <ChevronRight className="h-5 w-5 shrink-0 text-[hsl(var(--muted-foreground))]" />
+        </Link>
+      )}
+
+      {/* ---------- Coach (16 Nov 2026) ---------- */}
+      <Link
+        href="/coach"
+        className="glass-card flex items-center gap-4 p-5 active:scale-[0.99] transition-transform"
+      >
+        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--primary))/0.12]">
+          <MessageCircle className="h-5 w-5 text-[hsl(var(--primary))]" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+            Coach
+          </h3>
+          <p className="text-base font-bold text-[hsl(var(--foreground))]">Ask about today</p>
+          <p className="text-xs text-[hsl(var(--muted-foreground))]">Loads, food left, how the week is going</p>
+        </div>
+        <ChevronRight className="h-5 w-5 shrink-0 text-[hsl(var(--muted-foreground))]" />
+      </Link>
+
       {/* ---------- Line Held (body + mind + streak) ---------- */}
       {adherence && <LineHeldCard lineHeld={adherence.today} streak={adherence.streak} />}
 
@@ -616,33 +662,6 @@ export default function DashboardPage() {
         />
       </section>
 
-      {/* ---------- Today's Workout (summary → Workout tab) ---------- */}
-      {todaySchedule && (
-        <Link
-          href="/schedule"
-          className="glass-card flex items-center gap-4 p-5 active:scale-[0.99] transition-transform"
-        >
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--chart-2))/0.15]">
-            <Dumbbell className="h-5 w-5 text-[hsl(var(--chart-2))]" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-semibold uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
-              Today&apos;s Workout
-            </h3>
-            <p className="truncate text-base font-bold text-[hsl(var(--foreground))]">
-              {todaySchedule.focus}
-            </p>
-            <p className="text-xs text-[hsl(var(--muted-foreground))]">
-              {workoutProgress.total === 0
-                ? "Rest day, the work is the walk"
-                : workoutProgress.done >= workoutProgress.total
-                  ? "Done, line held"
-                  : `${workoutProgress.done}/${workoutProgress.total} done, tap to log`}
-            </p>
-          </div>
-          <ChevronRight className="h-5 w-5 shrink-0 text-[hsl(var(--muted-foreground))]" />
-        </Link>
-      )}
     </div>
   );
 }

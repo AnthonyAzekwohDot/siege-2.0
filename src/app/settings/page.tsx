@@ -10,6 +10,7 @@ import { getSprintProgress, defaultProteinFloor } from "@/lib/sprint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DevicesCard } from "@/components/settings/devices-card";
+import { CoachCard } from "@/components/settings/coach-card";
 import {
   subscribeToPush,
   unsubscribeFromPush,
@@ -461,6 +462,9 @@ export default function SettingsPage() {
           Saved successfully
         </p>
       )}
+
+      {/* ---------- Coach ---------- */}
+      <CoachCard />
 
       {/* ---------- Devices (signed in) ---------- */}
       <DevicesCard />

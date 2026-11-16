@@ -7,10 +7,7 @@ import { insertExertionSchema, insertMealSchema, updateUserProfileSchema } from 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "A date is yyyy-mm-dd.");
 const name = z.string().trim().min(1).max(120);
 
-const profile = updateUserProfileSchema.extend({
-  coach_enabled: z.boolean().optional(),
-  coach_cap_cents: z.number().int().min(0).max(100000).optional(),
-});
+const profile = updateUserProfileSchema;
 
 const set = z.object({
   set: z.number().int().min(1).max(20),

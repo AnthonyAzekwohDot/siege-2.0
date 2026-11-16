@@ -34,6 +34,9 @@ export function pool(): pg.Pool {
 const current = new AsyncLocalStorage<pg.PoolClient>();
 const runner = (): Pick<pg.Pool, "query"> => current.getStore() ?? pool();
 
+/** A raw parameterised query, on the current transaction's connection when there is one. */
+export const query = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) => runner().query<R>(text, params);
+
 /**
  * Runs one data function as one transaction, holding Siege's single writer lock: two saves arriving at
  * once (two quick taps, two devices) are taken in turn, so neither erases the other's change to the same
