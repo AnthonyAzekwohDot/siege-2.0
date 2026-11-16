@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db as server, transaction } from "@/server/db";
+import { db as server, query, transaction } from "@/server/db";
 
 // Real rate limiting for the unauthenticated OpenAI routes, on top of the
 // same-origin guard. Two ceilings:
@@ -55,16 +55,16 @@ export async function enforceRateLimit(request: NextRequest, route: string): Pro
       const windowStart = new Date(now - PER_IP_WINDOW_MS).toISOString();
       const dayStart = new Date(now - 24 * 60 * 60 * 1000).toISOString();
 
-      const [perIp, globalDay] = await Promise.all([
-        ledger.from("ai_usage").select("id", { count: "exact", head: true }).eq("ip", ip).gte("created_at", windowStart),
-        ledger.from("ai_usage").select("id", { count: "exact", head: true }).gte("created_at", dayStart),
-      ]);
-      if (perIp.error || globalDay.error) throw perIp.error ?? globalDay.error;
-
-      if ((globalDay.count ?? 0) >= GLOBAL_DAILY_LIMIT) {
+      // The voice coach's speech has an allowance of its own (enforceSpeechLimit), so it is left out here:
+      // a long workout must never use up the food photos' day, nor they its.
+      const counts = await query<{ ip_n: number; day_n: number }>(
+        "select count(*) filter (where ip = $1 and created_at >= $2)::int as ip_n, count(*) filter (where created_at >= $3)::int as day_n from ai_usage where route <> 'speech'",
+        [ip, windowStart, dayStart],
+      );
+      if (counts.rows[0].day_n >= GLOBAL_DAILY_LIMIT) {
         return tooMany("Daily AI limit reached. Try again tomorrow.", 3600);
       }
-      if ((perIp.count ?? 0) >= PER_IP_LIMIT) {
+      if (counts.rows[0].ip_n >= PER_IP_LIMIT) {
         return tooMany("Too many requests. Slow down.", 600);
       }
 
@@ -75,5 +75,36 @@ export async function enforceRateLimit(request: NextRequest, route: string): Pro
     });
   } catch {
     return NextResponse.json({ success: false, error: "AI is not available right now. Try again in a minute." }, { status: 503 });
+  }
+}
+
+// The voice coach speaks a few dozen short lines a workout, each its own call. Its allowance: 300 lines an
+// hour from one address and 1,200 a day in all (about fifteen workouts; a line costs a fraction of a cent).
+const SPEECH_PER_IP_HOUR = 300;
+const SPEECH_PER_DAY = 1_200;
+
+/**
+ * The voice coach's allowance, counted apart from the food routes'. It takes a lock of its own (not the
+ * writers' lock), so a session fetching lines ahead never queues behind, or holds up, his set saves. Returns
+ * a 429 or 503 to short-circuit, or null to proceed. Fails closed.
+ */
+export async function enforceSpeechLimit(request: NextRequest): Promise<NextResponse | null> {
+  if (!db) return NextResponse.json({ error: "The voice is not available right now." }, { status: 503 });
+  try {
+    return await transaction(async () => {
+      const ip = clientIp(request);
+      const counts = await query<{ ip_n: number; day_n: number }>(
+        "select count(*) filter (where ip = $1 and created_at > now() - interval '1 hour')::int as ip_n, count(*)::int as day_n from ai_usage where route = 'speech' and created_at > now() - interval '1 day'",
+        [ip],
+      );
+      if (counts.rows[0].day_n >= SPEECH_PER_DAY) return tooMany("The voice has spoken its fill for today. The iPhone's own voice takes over.", 3600);
+      if (counts.rows[0].ip_n >= SPEECH_PER_IP_HOUR) return tooMany("Too many lines this hour. The iPhone's own voice takes over.", 600);
+      await query("insert into ai_usage (id, ip, route) values ($1, $2, 'speech')", [crypto.randomUUID(), ip]);
+      // Speech rows older than two days count for nothing; they go.
+      await query("delete from ai_usage where route = 'speech' and created_at < now() - interval '2 days'");
+      return null;
+    }, "limit:speech");
+  } catch {
+    return NextResponse.json({ error: "The voice is not available right now." }, { status: 503 });
   }
 }

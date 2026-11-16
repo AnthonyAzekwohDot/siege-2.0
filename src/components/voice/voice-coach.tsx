@@ -1,0 +1,554 @@
+"use client";
+
+// The voice coach: talks him through today's workout. Started by a tap on the workout card (sound and the
+// screen lock need a tap), it reads the numbers the card shows, says each exercise's line as it begins,
+// calls every set, counts the rest down and closes with what he logged. The rest timer lives here too, so
+// it is the same timer with or without a session, and it keeps time while he is on another page or app.
+// Timing is from the rest's end time, never from ticks: a phone that froze the page catches up once, with
+// no backlog of lines.
+
+import * as React from "react";
+import { Timer, Volume2, VolumeX } from "lucide-react";
+import { cn } from "@/lib/utils";
+import {
+  estimateMs,
+  introLine,
+  MORE_REST,
+  openerLine,
+  RECORD,
+  REST_SECONDS,
+  restLine,
+  setCall,
+  TEN_SECONDS,
+  wrapUpLine,
+  type ExercisePlan,
+} from "@/lib/voice/lines";
+import { VoicePlayer, type PlayOutcome } from "@/lib/voice/player";
+import { DEFAULT_VOICE, isVoice, type Voice } from "@/lib/voice/voices";
+
+export const VOICE_KEY = "siege-voice";
+const LINES_KEY = (date: string) => `siege-voice-lines:${date}`;
+
+interface Session {
+  date: string;
+  focus: string;
+  names: string[];
+}
+type Status = "starting" | "running" | "finished";
+
+interface VoiceCoach {
+  restEndsAt: number | null;
+  skipRest(): void;
+  addRest(): void;
+  active: boolean;
+  status: Status | null;
+  caption: string | null;
+  speaking: boolean;
+  muted: boolean;
+  note: string | null;
+  start(session: Session): void;
+  end(): void;
+  toggleMute(): void;
+  publish(plan: ExercisePlan): void;
+  setDone(name: string, index: number, entry: { load: number | null; reps: number | null }, pr: boolean): void;
+  setUndone(name: string, index: number): void;
+}
+
+const Ctx = React.createContext<VoiceCoach | null>(null);
+
+export function useVoiceCoach(): VoiceCoach {
+  const v = React.useContext(Ctx);
+  if (!v) throw new Error("useVoiceCoach is used outside VoiceCoachProvider");
+  return v;
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+function savedVoice(): Voice {
+  try {
+    const v = localStorage.getItem(VOICE_KEY);
+    return isVoice(v) ? v : DEFAULT_VOICE;
+  } catch {
+    return DEFAULT_VOICE;
+  }
+}
+
+function setAudioSession(type: string): string | null {
+  try {
+    const s = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    if (!s) return null;
+    s.type = type; // "transient": other audio dips while a line plays
+    return s.type;
+  } catch {
+    return null;
+  }
+}
+
+export function VoiceCoachProvider({ children }: { children: React.ReactNode }) {
+  const [restEndsAt, setRestEndsAt] = React.useState<number | null>(null);
+  const [session, setSession] = React.useState<Session | null>(null);
+  const [status, setStatus] = React.useState<Status | null>(null);
+  const [caption, setCaption] = React.useState<string | null>(null);
+  const [speaking, setSpeaking] = React.useState(false);
+  const [muted, setMuted] = React.useState(false);
+  const [note, setNote] = React.useState<string | null>(null);
+
+  // What the session reads at the moment it speaks: never a stale render's copy.
+  const r = React.useRef({
+    registry: new Map<string, ExercisePlan>(),
+    doneNow: new Set<string>(), // sets ticked here before the card's own copy has caught up
+    session: null as Session | null,
+    queue: [] as string[],
+    pumping: false,
+    generation: 0, // moves on when a session ends, so its unfinished work stops
+    muted: false,
+    natural: true,
+    naturalReason: null as string | null,
+    voice: DEFAULT_VOICE as Voice,
+    clips: new Map<string, Promise<Blob | null>>(),
+    lines: null as Record<string, string> | null,
+    restEndsAt: null as number | null,
+    tenSaid: false,
+    player: null as VoicePlayer | null,
+    wake: null as WakeLockSentinel | null,
+    wakeState: "unsupported" as "held" | "refused" | "unsupported",
+    audioSession: null as string | null,
+    startedAt: 0,
+    reported: false,
+  });
+
+  const setRest = React.useCallback((v: number | null) => {
+    r.current.restEndsAt = v;
+    setRestEndsAt(v);
+  }, []);
+
+  const plans = () => (r.current.session?.names ?? []).map((n) => r.current.registry.get(n)).filter((e): e is ExercisePlan => Boolean(e));
+
+  const nextSet = (): { ex: ExercisePlan; index: number } | null => {
+    for (const ex of plans()) {
+      const index = ex.sets.findIndex((s) => !s.done);
+      if (index >= 0) return { ex, index };
+    }
+    return null;
+  };
+
+  // ── Speech ──
+  const clipFor = (text: string): Promise<Blob | null> => {
+    const st = r.current;
+    if (!st.natural || st.muted) return Promise.resolve(null);
+    const cached = st.clips.get(text);
+    if (cached) return cached;
+    const gen = st.generation;
+    const p = fetch("/api/voice/say", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, voice: st.voice }) })
+      .then(async (res) => {
+        if (res.ok) return await res.blob();
+        const j = (await res.json().catch(() => null)) as { reason?: string } | null;
+        if (gen === st.generation && [401, 429, 503].includes(res.status)) {
+          st.natural = false;
+          st.naturalReason = j?.reason ?? String(res.status);
+          setNote(j?.reason === "no-credits" ? "Using the iPhone's voice: the OpenAI account has no credits." : "Using the iPhone's voice: the natural voice is not answering.");
+        }
+        return null;
+      })
+      .catch(() => null);
+    st.clips.set(text, p);
+    return p;
+  };
+
+  const playLine = async (text: string): Promise<PlayOutcome | "muted"> => {
+    const st = r.current;
+    const player = st.player;
+    if (st.muted || !player) {
+      await sleep(1200); // the caption still shows, long enough to read
+      return "muted";
+    }
+    // A clip not ready in 2.5 s is said in the phone's voice, so a call is never late.
+    const clip = await Promise.race([clipFor(text), sleep(2500).then(() => null)]);
+    if (clip) {
+      const outcome = await player.playClip(clip, estimateMs(text));
+      if (outcome !== "error") return outcome;
+    }
+    return player.speakDevice(text, estimateMs(text));
+  };
+
+  const report = (firstPlay: PlayOutcome | "muted" | "none", ms: number) => {
+    const st = r.current;
+    const standalone = window.matchMedia?.("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+    void fetch("/api/voice/report", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        unlocked: st.player?.unlocked ?? false,
+        firstPlay,
+        ms: Math.min(120_000, Math.round(ms)),
+        wakeLock: st.wakeState,
+        audioSession: st.audioSession,
+        natural: st.natural,
+        naturalReason: st.naturalReason,
+        voice: st.voice,
+        standalone,
+        ua: navigator.userAgent.slice(0, 200),
+      }),
+    }).catch(() => {});
+  };
+
+  const pump = async () => {
+    const st = r.current;
+    if (st.pumping) return;
+    st.pumping = true;
+    const gen = st.generation;
+    try {
+      while (st.queue.length && gen === st.generation) {
+        const text = st.queue.shift()!;
+        setCaption(text);
+        setSpeaking(true);
+        window.dispatchEvent(new CustomEvent("siege:voice", { detail: { text } }));
+        const outcome = await playLine(text);
+        if (!st.reported && gen === st.generation) {
+          st.reported = true;
+          report(outcome, performance.now() - st.startedAt);
+        }
+      }
+    } finally {
+      st.pumping = false;
+      if (gen === st.generation) setSpeaking(false);
+    }
+  };
+
+  const say = (...lines: string[]) => {
+    const st = r.current;
+    if (!st.session) return;
+    for (const line of lines) {
+      st.queue.push(line);
+      void clipFor(line);
+    }
+    void pump();
+  };
+
+  // ── The screen stays on ──
+  const holdScreen = async () => {
+    const st = r.current;
+    if (!("wakeLock" in navigator)) {
+      st.wakeState = "unsupported";
+      return;
+    }
+    try {
+      const lock = await navigator.wakeLock.request("screen");
+      st.wake = lock;
+      st.wakeState = "held";
+      lock.addEventListener("release", () => {
+        if (r.current.wake === lock) r.current.wake = null;
+      });
+    } catch {
+      st.wakeState = "refused";
+    }
+  };
+
+  // ── The session's lines from the coach ──
+  const loadLines = async (s: Session) => {
+    const st = r.current;
+    try {
+      const kept = localStorage.getItem(LINES_KEY(s.date));
+      if (kept) {
+        st.lines = JSON.parse(kept) as Record<string, string>;
+        return;
+      }
+    } catch {
+      /* write fresh lines */
+    }
+    const plan = plans().map((e) => ({ name: e.name, reps: e.reps, bodyweight: e.bodyweight, last: e.last, levelUp: e.levelUp, sets: e.sets.map((x) => ({ load: x.load, reps: x.reps })) }));
+    try {
+      const res = await fetch("/api/voice/script", { method: "POST", headers: { "content-type": "application/json", "x-tz": zone() }, body: JSON.stringify({ plan }) });
+      const j = (await res.json().catch(() => null)) as { lines?: Record<string, string> | null; reason?: string } | null;
+      if (res.ok && j?.lines) {
+        st.lines = j.lines;
+        try {
+          localStorage.setItem(LINES_KEY(s.date), JSON.stringify(j.lines)); // one paid call a day: a restart reuses them
+        } catch {
+          /* kept for this session only */
+        }
+      } else if (j?.reason && r.current.session) {
+        setNote((n) => n ?? `Set calls only today. ${j.reason}`);
+      }
+    } catch {
+      /* the set calls carry the session */
+    }
+  };
+
+  const end = (finished = false) => {
+    const st = r.current;
+    st.generation++;
+    st.session = null;
+    st.queue = [];
+    st.player?.stop();
+    st.wake?.release().catch(() => {});
+    st.wake = null;
+    setAudioSession("auto");
+    setSession(null);
+    setSpeaking(false);
+    if (finished) {
+      setStatus("finished");
+      setTimeout(() => setStatus((v) => (v === "finished" ? null : v)), 5000);
+    } else {
+      setStatus(null);
+      setCaption(null);
+    }
+  };
+
+  const finishWhenSaid = (gen: number) => {
+    void (async () => {
+      while (gen === r.current.generation && (r.current.pumping || r.current.queue.length)) await sleep(250);
+      if (gen === r.current.generation) end(true);
+    })();
+  };
+
+  const start = (s: Session) => {
+    const st = r.current;
+    if (st.session) return;
+    st.generation++;
+    st.session = s;
+    st.queue = [];
+    st.clips.clear();
+    st.lines = null;
+    st.natural = true;
+    st.naturalReason = null;
+    st.reported = false;
+    st.tenSaid = false;
+    st.muted = false;
+    st.voice = savedVoice();
+    st.player ??= new VoicePlayer();
+    // Inside the tap: sound, the screen lock and the music's dip all need it.
+    const unlocking = st.player.unlock();
+    void holdScreen();
+    st.audioSession = setAudioSession("transient");
+    st.startedAt = performance.now();
+    const opener = openerLine(s.focus, s.names.length);
+    void clipFor(opener);
+    setSession(s);
+    setStatus("starting");
+    setMuted(false);
+    setNote(null);
+    setCaption(null);
+    const gen = st.generation;
+    void (async () => {
+      await unlocking;
+      if (gen !== st.generation) return;
+      if (!st.player!.unlocked) setNote("Sound did not start. Check the volume, then tap End and start again.");
+      say(opener);
+      await loadLines(s);
+      if (gen !== st.generation) return;
+      setStatus("running");
+      const next = nextSet();
+      if (!next) {
+        say(wrapUpLine(s.focus, plans()));
+        finishWhenSaid(gen);
+        return;
+      }
+      say(st.lines?.[next.ex.name] ?? introLine(next.ex), setCall(next.ex, next.index, true));
+    })();
+  };
+
+  // ── Events from the workout card ──
+  const publish = (plan: ExercisePlan) => {
+    const st = r.current;
+    plan.sets.forEach((s, i) => {
+      if (s.done) st.doneNow.delete(`${plan.name}#${i}`);
+    });
+    st.registry.set(plan.name, { ...plan, sets: plan.sets.map((s, i) => (st.doneNow.has(`${plan.name}#${i}`) ? { ...s, done: true } : s)) });
+  };
+
+  const setDone = (name: string, index: number, entry: { load: number | null; reps: number | null }, pr: boolean) => {
+    const st = r.current;
+    st.doneNow.add(`${name}#${index}`);
+    const ex = st.registry.get(name);
+    if (ex?.sets[index]) ex.sets[index] = { load: entry.load, reps: entry.reps, done: true };
+    if (!st.session) {
+      setRest(Date.now() + REST_SECONDS * 1000);
+      return;
+    }
+    const next = nextSet();
+    if (!next) {
+      setRest(null);
+      say(...(pr ? [RECORD] : []), wrapUpLine(st.session.focus, plans()));
+      finishWhenSaid(st.generation);
+      return;
+    }
+    st.tenSaid = false;
+    setRest(Date.now() + REST_SECONDS * 1000);
+    const lines = [...(pr ? [RECORD] : []), restLine()];
+    if (next.ex.name !== name) lines.push(st.lines?.[next.ex.name] ?? introLine(next.ex));
+    say(...lines);
+    void clipFor(TEN_SECONDS);
+    void clipFor(setCall(next.ex, next.index, false));
+  };
+
+  const setUndone = (name: string, index: number) => {
+    const st = r.current;
+    st.doneNow.delete(`${name}#${index}`);
+    const ex = st.registry.get(name);
+    if (ex?.sets[index]) ex.sets[index] = { ...ex.sets[index], done: false };
+  };
+
+  const callNextSet = () => {
+    const next = nextSet();
+    if (next) say(setCall(next.ex, next.index, false));
+  };
+
+  const skipRest = () => {
+    const st = r.current;
+    setRest(null);
+    if (st.session) {
+      st.queue = st.queue.filter((l) => l !== TEN_SECONDS);
+      callNextSet();
+    }
+  };
+
+  const addRest = () => {
+    const st = r.current;
+    const v = (st.restEndsAt ?? Date.now()) + 30_000;
+    setRest(v);
+    if (st.session) {
+      if (v - Date.now() > 10_500) st.tenSaid = false;
+      say(MORE_REST);
+    }
+  };
+
+  const toggleMute = () => {
+    const st = r.current;
+    st.muted = !st.muted;
+    setMuted(st.muted);
+    if (st.muted) st.player?.stop();
+  };
+
+  // The rest countdown during a session. Driven by the end time: after a frozen page it catches up once.
+  React.useEffect(() => {
+    if (!session || restEndsAt == null) return;
+    const tick = () => {
+      const st = r.current;
+      const ends = st.restEndsAt;
+      if (!st.session || ends == null) return;
+      const left = ends - Date.now();
+      if (left <= 0) {
+        setRest(null);
+        try {
+          navigator.vibrate?.(200);
+        } catch {
+          /* no vibration here */
+        }
+        callNextSet();
+        return;
+      }
+      if (!st.tenSaid && left <= 10_500) {
+        st.tenSaid = true;
+        if (left > 2_000) say(TEN_SECONDS);
+      }
+    };
+    tick();
+    const id = setInterval(tick, 500);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, restEndsAt]);
+
+  // Coming back to the page: the countdown catches up, and the screen lock is taken again (a phone drops it
+  // whenever the page is hidden).
+  React.useEffect(() => {
+    if (!session) return;
+    const onVisible = () => {
+      if (document.visibilityState !== "visible" || !r.current.session) return;
+      if (!r.current.wake) void holdScreen();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session]);
+
+  const api: VoiceCoach = {
+    restEndsAt,
+    skipRest,
+    addRest,
+    active: session != null,
+    status,
+    caption,
+    speaking,
+    muted,
+    note,
+    start,
+    end: () => end(false),
+    toggleMute,
+    publish,
+    setDone,
+    setUndone,
+  };
+
+  return (
+    <Ctx.Provider value={api}>
+      {children}
+      {(session || status === "finished") && <CoachBar api={api} />}
+    </Ctx.Provider>
+  );
+}
+
+function useSecondsLeft(endsAt: number | null): number | null {
+  const [now, setNow] = React.useState(() => Date.now());
+  React.useEffect(() => {
+    if (endsAt == null) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(id);
+  }, [endsAt]);
+  return endsAt == null ? null : Math.max(0, Math.ceil((endsAt - now) / 1000));
+}
+
+// Pinned under the header, where the rest timer sits without a session; it carries the rest controls.
+function CoachBar({ api }: { api: VoiceCoach }) {
+  const left = useSecondsLeft(api.active ? api.restEndsAt : null);
+  const text = api.caption ?? (api.status === "starting" ? "Getting today's numbers." : "Coach on.");
+  return (
+    <div className="fixed inset-x-0 top-[calc(60px+env(safe-area-inset-top))] z-40 mx-auto max-w-2xl px-4" role="region" aria-label="Voice coach">
+      <div className="rounded-2xl bg-[hsl(var(--foreground))] px-3 pb-1.5 pt-2.5 text-[hsl(var(--background))] shadow-lg">
+        <div className="flex items-start gap-2.5">
+          <span
+            aria-hidden="true"
+            className={cn("mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full", api.speaking ? "animate-pulse bg-[hsl(var(--chart-3))]" : "bg-white/35")}
+          />
+          <p className="line-clamp-2 flex-1 text-sm leading-snug" data-testid="voice-caption">
+            {api.status === "finished" ? `${text} Session done.` : text}
+          </p>
+        </div>
+        {api.note && <p className="mt-1 pl-5 text-[11px] leading-snug opacity-70">{api.note}</p>}
+        <div className="mt-1 flex items-center gap-1 pl-3">
+          {left != null && (
+            <>
+              <Timer className="h-4 w-4 shrink-0 opacity-80" aria-hidden="true" />
+              <span className="text-sm font-bold tabular-nums" aria-label={`${left} seconds of rest left`}>
+                {left}s
+              </span>
+              <button onClick={api.addRest} className="ml-1 h-11 rounded-full px-3 text-xs font-medium active:bg-white/15">
+                +30s
+              </button>
+              <button onClick={api.skipRest} aria-label="skip rest" className="h-11 rounded-full px-3 text-xs font-medium active:bg-white/15">
+                Skip
+              </button>
+            </>
+          )}
+          {api.active && (
+            <>
+              <button
+                onClick={api.toggleMute}
+                aria-label={api.muted ? "Unmute the coach" : "Mute the coach"}
+                aria-pressed={api.muted}
+                className="ml-auto grid h-11 w-11 place-items-center rounded-full active:bg-white/15"
+              >
+                {api.muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
+              </button>
+              <button onClick={api.end} aria-label="End the voice coach" className="h-11 rounded-full px-3 text-xs font-semibold active:bg-white/15">
+                End
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

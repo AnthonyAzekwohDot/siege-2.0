@@ -3,7 +3,7 @@
 **Production is deployed from a local clone with the CLI** (`~/dev/siege-2.0`). The Vercel project `siege-2.0` (team `anthonys-projects-09dd0659`) has no Git link: merging on GitHub deploys nothing.
 
 1. `npx tsc --noEmit -p .` is clean and `npm run build` passes.
-2. Tests, against a **local copy** of the database, never production (Vercel connected the same Neon database to production, preview and development): `createdb -h localhost -p 54329 -U postgres siege`, load an export, `DATABASE_URL=postgresql://postgres@localhost:54329/siege node scripts/migrate.mjs`, then `node scripts/e2e-port.mjs` (41 checks), `node scripts/e2e-hardening.mjs` (a stand-in Claude API, nothing billed), `node scripts/e2e-ui-writes.mjs` (every write made through the screens, failing on any refused request) and `node scripts/e2e-review.mjs` (set `ANTHROPIC_API_KEY` for its two real coach questions, about 6 cents). Each prints `N/N passed`; use a fresh copy for each, since they change the data.
+2. Tests, against a **local copy** of the database, never production (Vercel connected the same Neon database to production, preview and development): `createdb -h localhost -p 54329 -U postgres siege`, load an export, `DATABASE_URL=postgresql://postgres@localhost:54329/siege node scripts/migrate.mjs`, then `node scripts/e2e-port.mjs` (41 checks), `node scripts/e2e-hardening.mjs` (a stand-in Claude API, nothing billed), `node scripts/e2e-ui-writes.mjs` (every write made through the screens, failing on any refused request), `node scripts/e2e-voice.mjs` (the voice coach, stand-ins for Claude and OpenAI, nothing billed) and `node scripts/e2e-review.mjs` (set `ANTHROPIC_API_KEY` for its two real coach questions, about 6 cents). Each prints `N/N passed`; use a fresh copy for each, since they change the data.
 3. Migrations first, if any are new: `DATABASE_URL=<DATABASE_URL_UNPOOLED from .env.local> node scripts/migrate.mjs`. They are additive, so the running deployment keeps working.
 4. `vercel deploy --prod --scope anthonys-projects-09dd0659`.
 5. Check, with `CRON_SECRET`: `/api/cron/coach-probe` answers `ok: true` and its `key` matches `shasum -a 256 < ~/.config/atelier/anthropic.key | cut -c1-8`. Without a session, `POST /api/data` answers 401 and `/` redirects to `/pair`.
@@ -14,6 +14,16 @@
 - **Photos:** private Vercel Blob store `siege-artefacts` (London), served only to signed-in devices through `/api/artefacts/<path>`.
 - **Functions** run in `lhr1`, beside the database.
 - **Server-only data:** the browser calls `POST /api/data {fn, args}`; the functions are in `src/server/queries.ts`. Writes run as one transaction under a single writer lock (`src/server/db.ts`), arguments are checked (`src/server/validate.ts`).
+
+## The voice coach
+
+"Coach me through it" on today's workout. The phone builds the set calls, rest lines and wrap-up from the card's own numbers (`src/lib/voice/lines.ts`); Claude writes one line per exercise once a day (`/api/voice/script`, the coach's monthly budget, kept on the phone for the day); OpenAI's `gpt-4o-mini-tts` speaks (`/api/voice/say`, its own allowance: 300 lines an hour from one address, 1,200 a day, `ai_usage` rows with route `speech`, apart from the food routes' 200 a day). With no OpenAI credits, or no answer, the phone's own voice says the lines. Every session start reports what the phone could do:
+
+```sql
+select at, device, data from voice_report order by at desc limit 5;
+```
+
+`unlocked` (sound started from the tap), `firstPlay` (`ended` is the natural voice heard to its end), `wakeLock` (`held`: the screen stays on), `audioSession` (`transient`: music dips while it speaks), `natural` and `naturalReason`. Desktop tests prove the logic, not an iPhone's speaker: only these reports and his ears do.
 
 ## Signing in a device
 
@@ -33,7 +43,7 @@ The link works once, for 30 minutes, and is never printed. The iPhone's installe
 | `DATABASE_URL`, `DATABASE_URL_UNPOOLED` | Neon, set by the integration |
 | `BLOB_READ_WRITE_TOKEN` | the `siege-artefacts` store, set by its connection |
 | `ANTHROPIC_API_KEY` | the coach (sensitive). Today the same key as ATELIER (`59712a10`); a dedicated key is a REST update and a deploy |
-| `OPENAI_API_KEY` | food photos and suggestions |
+| `OPENAI_API_KEY` | food photos and suggestions, and the voice coach's natural voice. With no credits on the account, food photos fail and the voice falls back to the phone's own |
 | `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | web push |
 | `CRON_SECRET` | the daily notification cron and the probes |
 
@@ -42,6 +52,7 @@ The link works once, for 30 minutes, and is never printed. The iPhone's installe
 ## Traps
 
 - **Old deployments share the database.** Each one's own address (`siege-20-<id>-anthonys-projects-09dd0659.vercel.app`) runs its own code against the same Neon data. They are behind Vercel Authentication (Standard Protection), checked 401 on 16 Nov 2026. If that protection is ever turned off, delete superseded deployments first.
+- **A glass card's backdrop blur makes the card the frame for `position: fixed` and a stacking context of its own.** An overlay or pinned bar inside one scrolls with the card and sits under the nav whatever its z-index. Every overlay and the rest pill render on the page body through `Portal` (`src/components/ui/portal.tsx`).
 - **Every modal layer is `z-[60]`, above the nav (`z-50`).** At the same z-index the nav, coming later in the page, covered the bottom of sheets (the Mind Save button, Custom meal).
 
 - **Vercel CLI 56 `env add` stores an empty value.** Set variables through the REST API.

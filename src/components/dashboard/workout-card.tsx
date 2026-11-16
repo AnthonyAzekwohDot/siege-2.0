@@ -14,6 +14,7 @@ import {
   Trophy,
   Timer,
   X,
+  Headphones,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { DaySchedule, Exercise, SetEntry, PhaseInfo, DailyLog } from "@/lib/types";
@@ -21,8 +22,9 @@ import { useLogSet, useExerciseHistory } from "@/hooks/use-queries";
 import type { ExerciseSession } from "@/lib/queries";
 import { getProgressionTarget } from "@/lib/overload";
 import { ExerciseSheet } from "@/components/dashboard/exercise-sheet";
-
-const REST_SECONDS = 90;
+import { Portal } from "@/components/ui/portal";
+import { useVoiceCoach } from "@/components/voice/voice-coach";
+import { useToday } from "@/hooks/use-date";
 
 interface WorkoutCardProps {
   schedule: DaySchedule;
@@ -67,9 +69,10 @@ export function WorkoutCard({
   onToggleEveningWalk,
   className,
 }: WorkoutCardProps) {
-  // Single shared rest timer for the card.
-  const [restEndsAt, setRestEndsAt] = React.useState<number | null>(null);
-  const startRest = React.useCallback(() => setRestEndsAt(Date.now() + REST_SECONDS * 1000), []);
+  // The rest timer and the voice coach are shared (src/components/voice/voice-coach.tsx): a ticked set starts
+  // the rest there, with or without a session.
+  const voice = useVoiceCoach();
+  const today = useToday();
 
   const exercises = schedule.exercises;
   const doneCount = exercises.filter(
@@ -79,12 +82,22 @@ export function WorkoutCard({
   return (
     <Card className={cn("", className)}>
       <CardHeader className="pb-2">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <CardTitle className="text-base">{schedule.focus}</CardTitle>
           <Badge variant="secondary" className="text-xs">
             {phase.label}
           </Badge>
         </div>
+        {date === today && exercises.length > 0 && !voice.active && (
+          <button
+            type="button"
+            onClick={() => voice.start({ date, focus: schedule.focus, names: exercises.map((e) => e.name) })}
+            className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[hsl(var(--input))] text-sm font-semibold active:bg-[hsl(var(--muted))]"
+          >
+            <Headphones className="h-4 w-4" aria-hidden="true" />
+            Coach me through it
+          </button>
+        )}
         <p className="text-xs text-[hsl(var(--muted-foreground))]">{schedule.purpose}</p>
         {phase.isDeload && (
           <p className="mt-1 text-xs font-medium text-[hsl(var(--chart-4))]">
@@ -129,7 +142,6 @@ export function WorkoutCard({
                   date={date}
                   todaySets={exerciseLogs[ex.name] ?? []}
                   phase={phase}
-                  onSetDone={startRest}
                 />
               ))}
             </div>
@@ -137,7 +149,8 @@ export function WorkoutCard({
         )}
       </CardContent>
 
-      {restEndsAt && <RestTimer endsAt={restEndsAt} onClose={() => setRestEndsAt(null)} onAdd={() => setRestEndsAt((t) => (t ?? Date.now()) + 30000)} />}
+      {/* During a voice session the coach bar carries the rest instead. */}
+      {voice.restEndsAt && !voice.active && <RestTimer endsAt={voice.restEndsAt} onClose={voice.skipRest} onAdd={voice.addRest} />}
     </Card>
   );
 }
@@ -149,14 +162,13 @@ function ExerciseLogger({
   date,
   todaySets,
   phase,
-  onSetDone,
 }: {
   exercise: Exercise;
   date: string;
   todaySets: SetEntry[];
   phase: PhaseInfo;
-  onSetDone: () => void;
 }) {
+  const voice = useVoiceCoach();
   const [sheetOpen, setSheetOpen] = React.useState(false);
   const queryClient = useQueryClient();
   const logSet = useLogSet(date);
@@ -203,8 +215,26 @@ function ExerciseLogger({
     if (change.toggleDone) done = !done;
     const next: SetEntry = { ...base, load, reps, done, set: index + 1, ts: new Date().toISOString() };
     logSet.mutate({ exerciseName: exercise.name, setIndex: index, entry: next, requiredSets: targetSets });
-    if (!wasDone && done) onSetDone();
+    // The set itself travels with the event: the cache shows it ticked only once the save's update lands.
+    if (!wasDone && done) voice.setDone(exercise.name, index, { load, reps }, isPR({ load, reps }));
+    if (wasDone && !done) voice.setUndone(exercise.name, index);
   }
+
+  // What this exercise shows right now, for the voice coach: the same numbers, so voice and screen agree.
+  React.useEffect(() => {
+    voice.publish({
+      name: exercise.name,
+      reps: exercise.reps,
+      repRange: exercise.repRange ?? null,
+      bodyweight: !!exercise.isBodyweight,
+      last: target.lastSummary,
+      levelUp: target.readyToLevelUp,
+      sets: Array.from({ length: targetSets }, (_, i) => {
+        const v = todaySets[i] ?? defaultsFor(i);
+        return { load: exercise.isBodyweight ? null : v.load, reps: v.reps, done: todaySets[i]?.done ?? false };
+      }),
+    });
+  });
 
   function isPR(entry: { load: number | null; reps: number | null }): boolean {
     // Strict: a PR must BEAT the best, not tie it (matches the card's own copy).
@@ -392,8 +422,10 @@ function RestTimer({ endsAt, onClose, onAdd }: { endsAt: number; onClose: () => 
   }, [remaining, onClose]);
 
   return (
-    // Pinned just below the header so it never covers the set you're logging.
-    <div className="fixed inset-x-0 top-[60px] z-40 mx-auto flex max-w-2xl items-center px-4">
+    // Pinned just below the header so it never covers the set you're logging. On the page body: inside the
+    // glass card, whose blur makes the card the frame for "fixed", it scrolled with the card instead.
+    <Portal>
+    <div className="fixed inset-x-0 top-[calc(60px+env(safe-area-inset-top))] z-40 mx-auto flex max-w-2xl items-center px-4">
       <div className="flex flex-1 items-center gap-3 rounded-full bg-[hsl(var(--foreground))] px-4 py-2.5 text-[hsl(var(--background))] shadow-lg">
         <Timer className="h-4 w-4 shrink-0" />
         <span className="text-sm font-bold tabular-nums">{remaining}s</span>
@@ -406,5 +438,6 @@ function RestTimer({ endsAt, onClose, onAdd }: { endsAt: number; onClose: () => 
         </button>
       </div>
     </div>
+    </Portal>
   );
 }

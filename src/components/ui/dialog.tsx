@@ -1,5 +1,6 @@
 "use client";
 
+import { Portal } from "@/components/ui/portal";
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { X } from "lucide-react";
@@ -29,6 +30,7 @@ function Dialog({ open, onOpenChange, children }: DialogProps) {
   if (!open) return null;
 
   return (
+    <Portal>
     <div className="fixed inset-0 z-[60]" role="dialog" aria-modal="true">
       <div
         aria-hidden="true"
@@ -39,6 +41,7 @@ function Dialog({ open, onOpenChange, children }: DialogProps) {
         {children}
       </div>
     </div>
+    </Portal>
   );
 }
 

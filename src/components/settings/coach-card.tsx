@@ -4,6 +4,11 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import * as queries from "@/lib/queries";
+import { VOICE_KEY } from "@/components/voice/voice-coach";
+import { DEFAULT_VOICE, isVoice, VOICES, type Voice } from "@/lib/voice/voices";
+import { VoicePlayer } from "@/lib/voice/player";
+
+const SAMPLE = "Set 2 of 4. 15 kilos, 12 reps. Go.";
 
 interface State {
   enabled: boolean;
@@ -19,6 +24,42 @@ export function CoachCard() {
   const [state, setState] = useState<State | null>(null);
   const [cap, setCap] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
+  const [voice, setVoice] = useState<Voice>(DEFAULT_VOICE);
+  const [hearing, setHearing] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const v = localStorage.getItem(VOICE_KEY);
+      if (isVoice(v)) setVoice(v);
+    } catch {
+      /* the default voice */
+    }
+  }, []);
+
+  const chooseVoice = (v: Voice) => {
+    setVoice(v);
+    try {
+      localStorage.setItem(VOICE_KEY, v);
+    } catch {
+      /* this visit only */
+    }
+  };
+
+  // A sample in the chosen voice, through the coach's own player: unlocked inside the tap, as iPhones require.
+  const hear = async () => {
+    const player = new VoicePlayer();
+    const unlocking = player.unlock();
+    setHearing("Fetching the sample.");
+    const res = await fetch("/api/voice/say", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: SAMPLE, voice }) }).catch(() => null);
+    await unlocking;
+    if (!res?.ok) {
+      const j = (await res?.json().catch(() => null)) as { reason?: string } | null;
+      setHearing(j?.reason === "no-credits" ? "The OpenAI account has no credits, so the coach uses the iPhone's own voice for now." : "The natural voice did not answer. The coach uses the iPhone's own voice meanwhile.");
+      return;
+    }
+    const outcome = await player.playClip(await res.blob(), 4000);
+    setHearing(outcome === "ended" ? null : "The sample could not play. Check the volume.");
+  };
 
   useEffect(() => {
     fetch("/api/coach", { headers: { "x-tz": Intl.DateTimeFormat().resolvedOptions().timeZone }, cache: "no-store" })
@@ -59,6 +100,30 @@ export function CoachCard() {
         Save limit
       </Button>
       {saved && <p className="text-xs text-[hsl(var(--chart-3))] mt-2">{saved}</p>}
+      <div className="mt-4 border-t border-[hsl(var(--border))] pt-3">
+        <label className="flex items-center justify-between gap-3 py-1">
+          <span className="text-sm font-medium">Voice during workouts</span>
+          <select
+            value={voice}
+            onChange={(e) => chooseVoice(e.target.value as Voice)}
+            className="h-11 rounded-xl border border-[hsl(var(--input))] bg-transparent px-3 text-sm capitalize"
+            aria-label="Voice during workouts"
+          >
+            {VOICES.map((v) => (
+              <option key={v} value={v}>
+                {v.charAt(0).toUpperCase() + v.slice(1)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Button type="button" variant="outline" className="w-full mt-2" onClick={() => void hear()}>
+          Hear it
+        </Button>
+        {hearing && <p className="text-xs text-[hsl(var(--muted-foreground))] mt-2 leading-relaxed">{hearing}</p>}
+        <p className="text-xs text-[hsl(var(--muted-foreground))] mt-2 leading-relaxed">
+          On today&rsquo;s workout, Coach me through it talks you through each set and rest. Keep Siege open; the screen stays on.
+        </p>
+      </div>
     </section>
   );
 }
