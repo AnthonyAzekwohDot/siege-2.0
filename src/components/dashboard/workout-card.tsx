@@ -216,13 +216,13 @@ function ExerciseLogger({
     const next: SetEntry = { ...base, load, reps, done, set: index + 1, ts: new Date().toISOString() };
     logSet.mutate({ exerciseName: exercise.name, setIndex: index, entry: next, requiredSets: targetSets });
     // The set itself travels with the event: the cache shows it ticked only once the save's update lands.
-    if (!wasDone && done) voice.setDone(exercise.name, index, { load, reps }, isPR({ load, reps }));
-    if (wasDone && !done) voice.setUndone(exercise.name, index);
+    if (!wasDone && done) voice.setDone(date, exercise.name, index, { load, reps }, isPR({ load, reps }));
+    if (wasDone && !done) voice.setUndone(date, exercise.name, index);
   }
 
   // What this exercise shows right now, for the voice coach: the same numbers, so voice and screen agree.
   React.useEffect(() => {
-    voice.publish({
+    voice.publish(date, {
       name: exercise.name,
       reps: exercise.reps,
       repRange: exercise.repRange ?? null,

@@ -281,6 +281,33 @@ try {
   s = await spoken();
   check("the next exercise is introduced during the rest, in Claude's line", s[n3] === "Rest. 90 seconds." && (s[n3 + 1] ?? "").includes(names[1]?.replace(/^DB /, "") ?? "?"), s.slice(n3).join(" | "));
 
+  // A set on another day, mid-session: timed as a rest, never spoken, and today's numbers untouched.
+  await tap(page.getByRole("region", { name: "Voice coach" }).getByRole("button", { name: "skip rest" }));
+  await waitSpoken((await spoken()).length + 1);
+  await page.clock.runFor(2000);
+  const callBefore = (await spoken()).at(-1);
+  const k = (await spoken()).length;
+  await tap(page.getByRole("button", { name: /^tuesday/ }));
+  await wait(800);
+  await tap(page.getByRole("button", { name: "Mark set done" }).first());
+  await wait(600);
+  await page.clock.fastForward(100_000);
+  await wait(400);
+  await page.clock.runFor(1000);
+  const afterOther = (await spoken()).slice(k);
+  check("a set ticked on another day mid-session is timed but never spoken", afterOther.length === 0, afterOther.join(" | "));
+  await tap(page.getByRole("button", { name: /^monday/ }));
+  await wait(800);
+  const k2 = (await spoken()).length;
+  await tap(page.getByRole("button", { name: "Mark set done" }).first());
+  await waitSpoken(k2 + 1);
+  await tap(page.getByRole("region", { name: "Voice coach" }).getByRole("button", { name: "skip rest" }));
+  await waitSpoken(k2 + 2);
+  const callAfter = (await spoken()).at(-1);
+  check("and back on today, the next call follows today's own sets", /^Set 2 of 3\./.test(callAfter ?? "") && /^Set 1 of 3\./.test(callBefore ?? ""), `${callBefore} -> ${callAfter}`);
+  await tap(page.getByRole("button", { name: "Mark set done" }).first());
+  await waitSpoken(k2 + 3);
+
   // Mute: captions go on, nothing more is fetched or played. (Lines already asked for may still land: a
   // caption shows as its line starts, before its clip arrives, so the count is taken once they have.)
   for (let prev = -1; prev !== stub.said.length; ) {

@@ -1,6 +1,5 @@
 "use client";
 
-import { Portal } from "@/components/ui/portal";
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -79,7 +78,6 @@ export function FoodCamera({
   };
 
   return (
-    <Portal>
     <div className="fixed inset-0 z-[60] bg-black flex flex-col">
       {/* Close button */}
       <button
@@ -135,6 +133,5 @@ export function FoodCamera({
       {/* Hidden canvas for capture */}
       <canvas ref={canvasRef} className="hidden" />
     </div>
-    </Portal>
   );
 }

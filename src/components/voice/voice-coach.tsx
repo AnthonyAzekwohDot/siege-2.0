@@ -49,9 +49,10 @@ interface VoiceCoach {
   start(session: Session): void;
   end(): void;
   toggleMute(): void;
-  publish(plan: ExercisePlan): void;
-  setDone(name: string, index: number, entry: { load: number | null; reps: number | null }, pr: boolean): void;
-  setUndone(name: string, index: number): void;
+  /** Each exercise the card shows, for its day. Only the session's own day feeds the session. */
+  publish(date: string, plan: ExercisePlan): void;
+  setDone(date: string, name: string, index: number, entry: { load: number | null; reps: number | null }, pr: boolean): void;
+  setUndone(date: string, name: string, index: number): void;
 }
 
 const Ctx = React.createContext<VoiceCoach | null>(null);
@@ -96,8 +97,8 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
 
   // What the session reads at the moment it speaks: never a stale render's copy.
   const r = React.useRef({
-    registry: new Map<string, ExercisePlan>(),
-    doneNow: new Set<string>(), // sets ticked here before the card's own copy has caught up
+    registry: new Map<string, ExercisePlan>(), // keyed "date|name": another day's exercise never overwrites today's
+    doneNow: new Set<string>(), // "date|name#set": ticked here before the card's own copy has caught up
     session: null as Session | null,
     queue: [] as string[],
     pumping: false,
@@ -109,6 +110,7 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     clips: new Map<string, Promise<Blob | null>>(),
     lines: null as Record<string, string> | null,
     restEndsAt: null as number | null,
+    restQuiet: false, // a rest started by a set on another day: timed, never spoken
     tenSaid: false,
     player: null as VoicePlayer | null,
     wake: null as WakeLockSentinel | null,
@@ -123,7 +125,10 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     setRestEndsAt(v);
   }, []);
 
-  const plans = () => (r.current.session?.names ?? []).map((n) => r.current.registry.get(n)).filter((e): e is ExercisePlan => Boolean(e));
+  const plans = () => {
+    const s = r.current.session;
+    return (s?.names ?? []).map((n) => r.current.registry.get(`${s!.date}|${n}`)).filter((e): e is ExercisePlan => Boolean(e));
+  };
 
   const nextSet = (): { ex: ExercisePlan; index: number } | null => {
     for (const ex of plans()) {
@@ -350,23 +355,28 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
   };
 
   // ── Events from the workout card ──
-  const publish = (plan: ExercisePlan) => {
+  const publish = (date: string, plan: ExercisePlan) => {
     const st = r.current;
+    const key = `${date}|${plan.name}`;
     plan.sets.forEach((s, i) => {
-      if (s.done) st.doneNow.delete(`${plan.name}#${i}`);
+      if (s.done) st.doneNow.delete(`${key}#${i}`);
     });
-    st.registry.set(plan.name, { ...plan, sets: plan.sets.map((s, i) => (st.doneNow.has(`${plan.name}#${i}`) ? { ...s, done: true } : s)) });
+    st.registry.set(key, { ...plan, sets: plan.sets.map((s, i) => (st.doneNow.has(`${key}#${i}`) ? { ...s, done: true } : s)) });
   };
 
-  const setDone = (name: string, index: number, entry: { load: number | null; reps: number | null }, pr: boolean) => {
+  const setDone = (date: string, name: string, index: number, entry: { load: number | null; reps: number | null }, pr: boolean) => {
     const st = r.current;
-    st.doneNow.add(`${name}#${index}`);
-    const ex = st.registry.get(name);
+    const key = `${date}|${name}`;
+    st.doneNow.add(`${key}#${index}`);
+    const ex = st.registry.get(key);
     if (ex?.sets[index]) ex.sets[index] = { load: entry.load, reps: entry.reps, done: true };
-    if (!st.session) {
+    if (!st.session || date !== st.session.date) {
+      // No session, or a set from another day: the plain rest, as ever, and nothing said.
+      st.restQuiet = Boolean(st.session);
       setRest(Date.now() + REST_SECONDS * 1000);
       return;
     }
+    st.restQuiet = false;
     const next = nextSet();
     if (!next) {
       setRest(null);
@@ -383,10 +393,11 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     void clipFor(setCall(next.ex, next.index, false));
   };
 
-  const setUndone = (name: string, index: number) => {
+  const setUndone = (date: string, name: string, index: number) => {
     const st = r.current;
-    st.doneNow.delete(`${name}#${index}`);
-    const ex = st.registry.get(name);
+    const key = `${date}|${name}`;
+    st.doneNow.delete(`${key}#${index}`);
+    const ex = st.registry.get(key);
     if (ex?.sets[index]) ex.sets[index] = { ...ex.sets[index], done: false };
   };
 
@@ -398,7 +409,7 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
   const skipRest = () => {
     const st = r.current;
     setRest(null);
-    if (st.session) {
+    if (st.session && !st.restQuiet) {
       st.queue = st.queue.filter((l) => l !== TEN_SECONDS);
       callNextSet();
     }
@@ -408,7 +419,7 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     const st = r.current;
     const v = (st.restEndsAt ?? Date.now()) + 30_000;
     setRest(v);
-    if (st.session) {
+    if (st.session && !st.restQuiet) {
       if (v - Date.now() > 10_500) st.tenSaid = false;
       say(MORE_REST);
     }
@@ -429,6 +440,10 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
       const ends = st.restEndsAt;
       if (!st.session || ends == null) return;
       const left = ends - Date.now();
+      if (st.restQuiet) {
+        if (left <= 0) setRest(null);
+        return;
+      }
       if (left <= 0) {
         setRest(null);
         try {
