@@ -44,11 +44,30 @@ const describe = (p: PlanExercise) => {
   return `- ${p.name}: ${p.sets.length} sets of ${p.reps}${p.bodyweight ? ", bodyweight" : ""}. Today's numbers on his screen: ${sets}.${p.last ? ` Last session: ${p.last}.` : " No earlier session."}${p.levelUp ? " The programme says level up today: this is a new working load." : ""}`;
 };
 
-/** A line is spoken only if it is about an exercise in the plan and keeps to the rules above. */
-function clean(line: string): string | null {
+/** The numbers a line may say for one exercise: its set count, the loads and reps on his screen, the
+ *  prescription's own numbers, and those in its last session. Anything else is a number Claude made up. */
+function allowedNumbers(p: PlanExercise): Set<number> {
+  const ok = new Set<number>([p.sets.length]);
+  for (const s of p.sets) {
+    if (s.load != null) ok.add(s.load);
+    if (s.reps != null) ok.add(s.reps);
+  }
+  for (const m of `${p.reps} ${p.last ?? ""}`.matchAll(/\d+(?:\.\d+)?/g)) ok.add(Number(m[0]));
+  return ok;
+}
+
+/** A line is spoken only if it keeps to the rules above. Its numbers must be the plan's own (or a few
+ *  seconds of tempo, "3 seconds down"); one that breaks a rule is dropped, and the plain line is said. */
+function clean(line: string, p: PlanExercise): string | null {
   const t = line.replace(/\s*[\u2013\u2014]\s*/g, ", ").replace(/\s+/g, " ").trim();
-  if (!t || t.length > 260) return null;
+  if (!t || t.length > 260 || t.split(" ").length > 45) return null;
+  if (/[()\/;%&+=<>#*_]/.test(t)) return null;
   if (/asthma|inhaler|medic|body ?weight|weigh-?in|\bweigh\b|goal weight/i.test(t)) return null;
+  const ok = allowedNumbers(p);
+  for (const m of t.matchAll(/(\d+(?:\.\d+)?)(\s+seconds?\b)?/gi)) {
+    const n = Number(m[1]);
+    if (m[2] ? n > 10 : !ok.has(n)) return null;
+  }
   return t;
 }
 
@@ -89,10 +108,11 @@ export async function writeScript(tz: string, plan: PlanExercise[]): Promise<Scr
     const refused = msg.stop_reason === "refusal";
     await settle(prepared.usageId, { model: msg.model, usage: msg.usage, cost, ok: !refused, error: refused ? "refusal" : null, note: "voice session lines" });
     if (refused || !msg.parsed_output) return { lines: null, reason: "The coach wrote no lines this time; the set calls carry the session." };
-    const names = new Set(plan.map((p) => p.name));
+    const byName = new Map(plan.map((p) => [p.name, p]));
     const lines: Record<string, string> = {};
     for (const e of msg.parsed_output.exercises) {
-      const line = names.has(e.name) ? clean(e.line) : null;
+      const p = byName.get(e.name);
+      const line = p ? clean(e.line, p) : null;
       if (line) lines[e.name] = line;
     }
     return { lines, cost };

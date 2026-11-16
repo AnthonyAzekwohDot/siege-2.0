@@ -36,21 +36,22 @@ const TONE = Buffer.from(
 );
 
 // ── Stand-ins: Claude (one structured answer) and OpenAI speech ──
-const stub = { speech: "ok", claude: [], said: [] };
+const stub = { speech: "ok", speechDelay: 0, badFor: null, claude: [], said: [] };
 const server = createServer((rq, res) => {
   let body = "";
   rq.on("data", (d) => (body += d));
-  rq.on("end", () => {
+  rq.on("end", async () => {
     const j = body ? JSON.parse(body) : {};
     if (rq.url.startsWith("/v1/messages")) {
       stub.claude.push(j);
       const names = [...String(j.messages?.[0]?.content ?? "").matchAll(/^- (.+?): /gm)].map((m) => m[1]);
-      const text = JSON.stringify({ exercises: names.map((n) => ({ name: n, line: `${n.replace(/^DB /, "")}. Stand-in line \u2014 hold the tempo.` })) });
+      const text = JSON.stringify({ exercises: names.map((n) => ({ name: n, line: n === stub.badFor ? `${n}. Hit 100 kilos for 30 reps today.` : `${n.replace(/^DB /, "")}. Stand-in line \u2014 hold the tempo.` })) });
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({ id: "msg_stub", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 3000, output_tokens: 300, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }));
     }
     if (rq.url.startsWith("/v1/audio/speech")) {
       stub.said.push(j);
+      if (stub.speechDelay) await wait(stub.speechDelay);
       if (stub.speech === "nocredits") {
         res.writeHead(429, { "content-type": "application/json" });
         return res.end(JSON.stringify({ error: { message: "You have no credits remaining. Add credits to continue using the API.", type: "insufficient_quota", code: "insufficient_quota" } }));
@@ -131,6 +132,22 @@ try {
   foodLog = serverLog.slice(mark); // it then fails at the stand-in, which has no chat endpoint: expected
   await db.query("delete from ai_usage");
 
+  // Claude's lines: a number that is not the plan's own is never spoken; only today's exact plan is taken.
+  const weekday = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Lagos", weekday: "long" }).format(new Date()).toLowerCase();
+  const planFor = (names) => names.map((name) => ({ name, reps: "8-12", bodyweight: false, last: null, levelUp: false, sets: [{ load: 15, reps: 8 }, { load: 15, reps: 8 }] }));
+  const probe = await post("/api/voice/script", { plan: planFor(["Goblet Squat"]) }, { cookie, "x-tz": "Africa/Lagos" });
+  check("a plan that is only part of today's workout is refused", weekday !== "monday" || probe.status === 400, `${weekday} ${probe.status}`);
+  if (weekday === "monday") {
+    const monday = ["Goblet Squat", "DB Walking Lunge", "DB Romanian Deadlift", "DB Standing Calf Raise", "Dead Bug"];
+    stub.badFor = "DB Walking Lunge";
+    const full = await post("/api/voice/script", { plan: planFor(monday) }, { cookie, "x-tz": "Africa/Lagos" });
+    const fj = await full.json();
+    stub.badFor = null;
+    check("a line with numbers Claude made up is dropped; the rest are kept", full.status === 200 && fj.lines && !("DB Walking Lunge" in fj.lines) && "Goblet Squat" in fj.lines, JSON.stringify(fj.lines ?? fj).slice(0, 160));
+    await db.query("delete from coach_usage");
+    stub.claude.length = 0;
+  }
+
   // ── The browser: what is said, when, with which numbers ──
   browser = await webkit.launch();
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: "Africa/Lagos", serviceWorkers: "block" });
@@ -144,6 +161,10 @@ try {
     window.addEventListener("siege:voice", (e) => window.__spoken.push(e.detail.text));
     HTMLMediaElement.prototype.play = function () {
       window.__plays.push(String(this.src).slice(0, 5));
+      if (window.__stallNext && String(this.src).startsWith("blob:")) {
+        window.__stallNext = false;
+        return Promise.resolve(); // plays, and never ends
+      }
       queueMicrotask(() => this.dispatchEvent(new Event("ended")));
       return Promise.resolve();
     };
@@ -232,7 +253,7 @@ try {
   const [shownLoad, shownReps] = shown;
   check("the first set call says exactly what the screen shows", s[2] === `Set 1 of ${(s[2] ?? "").match(/of (\d+)/)?.[1]}. ${shownLoad} kilos, ${shownReps} reps. When you're ready.`, `${s[2]} | screen ${shown.join("/")}`);
   const rep = (await db.query("select data from voice_report order by at desc limit 1")).rows[0]?.data;
-  check("the session reported itself: audio unlocked, screen held, music set to dip, first line played", rep?.unlocked === true && rep.firstPlay === "ended" && rep.wakeLock === "held" && rep.audioSession === "transient" && rep.natural === true, JSON.stringify(rep));
+  check("the session reported itself: audio unlocked, screen held, sound set to play over music, first line played", rep?.unlocked === true && rep.firstPlay === "ended" && rep.wakeLock === "held" && rep.audioSession === "ambient" && rep.natural === true, JSON.stringify(rep));
   check("the lines were spoken by the natural voice, not the phone's", (await page.evaluate(() => window.__device.length)) === 0 && (await page.evaluate(() => window.__plays.filter((p) => p === "blob:").length)) >= 3);
 
   // A set, a rest, ten seconds, the next set.
@@ -324,6 +345,28 @@ try {
   check("muted: the caption shows the line, nothing is fetched", stub.said.length === saidBefore && caption === s.at(-1), `${stub.said.length - saidBefore} ${caption}`);
   await tap(page.getByRole("button", { name: "Unmute the coach" }));
 
+  // A set whose save fails: the screen puts it back, and so does the coach, which calls it again.
+  let failNextWrite = false;
+  await page.route("**/api/data", (route) => {
+    const body = route.request().postData();
+    if (failNextWrite && route.request().method() === "POST" && (body == null || body.includes('"upsertSet"'))) {
+      failNextWrite = false;
+      return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "stand-in failure" }) });
+    }
+    return route.continue();
+  });
+  const callBeforeFail = (await spoken()).at(-1);
+  const f0 = (await spoken()).length;
+  failNextWrite = true;
+  await tap(page.getByRole("button", { name: "Mark set done" }).first());
+  await waitSpoken(f0 + 1);
+  await wait(800);
+  await tap(page.getByRole("region", { name: "Voice coach" }).getByRole("button", { name: "skip rest" }));
+  await waitSpoken(f0 + 2);
+  const callAfterFail = (await spoken()).at(-1);
+  check("a failed save is undone in the coach too: it calls the same set again", failNextWrite === false && callAfterFail === callBeforeFail, `${callBeforeFail} -> ${callAfterFail}`);
+  await page.unroute("**/api/data");
+
   // The layout with the bar, a rest, and a sheet open, at 390 and 360.
   await tap(page.getByRole("button", { name: "Mark set done" }).first());
   await wait(300);
@@ -358,6 +401,42 @@ try {
   await tap(page.getByRole("button", { name: /coach me through it/i }));
   await waitSpoken(m0 + 3);
   check("starting again the same day reuses the day's lines: Claude is not asked twice", stub.claude.length === claudeBefore, stub.claude.length - claudeBefore);
+
+  // A changed plan is not served yesterday's numbers: new lines are written.
+  await tap(page.getByRole("button", { name: "End the voice coach" }));
+  await tap(page.getByRole("button", { name: "increase kg" }).last());
+  await wait(800);
+  const askedBefore = stub.claude.length;
+  const c0 = (await spoken()).length;
+  await tap(page.getByRole("button", { name: /coach me through it/i }));
+  await waitSpoken(c0 + 3);
+  check("after a load changes, starting again asks Claude for new lines", stub.claude.length === askedBefore + 1, stub.claude.length - askedBefore);
+
+  // End while a line is still being fetched, and start at once: the new session is not left silent.
+  await tap(page.getByRole("button", { name: "End the voice coach" }));
+  stub.speechDelay = 1500;
+  await tap(page.getByRole("button", { name: /coach me through it/i }));
+  await wait(150);
+  await tap(page.getByRole("button", { name: "End the voice coach" }));
+  const r0 = (await spoken()).length;
+  await tap(page.getByRole("button", { name: /coach me through it/i }));
+  const spokeAfterRestart = await waitSpoken(r0 + 3, 12_000);
+  stub.speechDelay = 0;
+  check("ending mid-fetch and starting again at once: the new session speaks", spokeAfterRestart, (await spoken()).slice(r0).join(" | "));
+
+  // A clip that stalls is stopped and said in the phone's own voice; the session goes on.
+  await tap(page.getByRole("button", { name: "End the voice coach" }));
+  await page.evaluate(() => {
+    window.__stallNext = true;
+  });
+  const dv0 = await page.evaluate(() => window.__device.length);
+  const t0 = (await spoken()).length;
+  await tap(page.getByRole("button", { name: /coach me through it/i }));
+  await waitSpoken(t0 + 1);
+  await page.clock.runFor(20_000);
+  await waitSpoken(t0 + 3);
+  const stalled = await page.evaluate(() => window.__device.slice());
+  check("a stalled clip falls back to the phone's own voice, and the session goes on", stalled.length > dv0 && stalled.at(-1) === (await spoken())[t0] && (await spoken()).length >= t0 + 3, `${stalled.slice(dv0).join(" | ")}`);
 
   // No credits: the phone's own voice takes over, and says why.
   await tap(page.getByRole("button", { name: "End the voice coach" }));

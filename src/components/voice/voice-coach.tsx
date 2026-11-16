@@ -5,7 +5,8 @@
 // calls every set, counts the rest down and closes with what he logged. The rest timer lives here too, so
 // it is the same timer with or without a session, and it keeps time while he is on another page or app.
 // Timing is from the rest's end time, never from ticks: a phone that froze the page catches up once, with
-// no backlog of lines.
+// no backlog of lines. On an iPhone it plays over his music and needs the ringer switch on (src/lib/voice/
+// player.ts says why).
 
 import * as React from "react";
 import { Timer, Volume2, VolumeX } from "lucide-react";
@@ -79,7 +80,7 @@ function setAudioSession(type: string): string | null {
   try {
     const s = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
     if (!s) return null;
-    s.type = type; // "transient": other audio dips while a line plays
+    s.type = type; // "ambient": mixes over his music; the ringer switch mutes it (WebKit's mapping)
     return s.type;
   } catch {
     return null;
@@ -113,6 +114,7 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     restQuiet: false, // a rest started by a set on another day: timed, never spoken
     tenSaid: false,
     player: null as VoicePlayer | null,
+    abort: new AbortController(), // the session's clip fetches; End cancels them
     wake: null as WakeLockSentinel | null,
     wakeState: "unsupported" as "held" | "refused" | "unsupported",
     audioSession: null as string | null,
@@ -145,7 +147,7 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     const cached = st.clips.get(text);
     if (cached) return cached;
     const gen = st.generation;
-    const p = fetch("/api/voice/say", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, voice: st.voice }) })
+    const p = fetch("/api/voice/say", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, voice: st.voice }), signal: st.abort.signal })
       .then(async (res) => {
         if (res.ok) return await res.blob();
         const j = (await res.json().catch(() => null)) as { reason?: string } | null;
@@ -161,7 +163,7 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     return p;
   };
 
-  const playLine = async (text: string): Promise<PlayOutcome | "muted"> => {
+  const playLine = async (text: string, gen: number): Promise<PlayOutcome | "muted" | "none"> => {
     const st = r.current;
     const player = st.player;
     if (st.muted || !player) {
@@ -170,9 +172,11 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     }
     // A clip not ready in 2.5 s is said in the phone's voice, so a call is never late.
     const clip = await Promise.race([clipFor(text), sleep(2500).then(() => null)]);
+    if (gen !== st.generation) return "none"; // the session ended while this line waited
     if (clip) {
       const outcome = await player.playClip(clip, estimateMs(text));
-      if (outcome !== "error") return outcome;
+      if (outcome === "ended") return outcome;
+      if (gen !== st.generation) return "none";
     }
     return player.speakDevice(text, estimateMs(text));
   };
@@ -209,7 +213,7 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
         setCaption(text);
         setSpeaking(true);
         window.dispatchEvent(new CustomEvent("siege:voice", { detail: { text } }));
-        const outcome = await playLine(text);
+        const outcome = await playLine(text, gen);
         if (!st.reported && gen === st.generation) {
           st.reported = true;
           report(outcome, performance.now() - st.startedAt);
@@ -218,6 +222,8 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     } finally {
       st.pumping = false;
       if (gen === st.generation) setSpeaking(false);
+      // A session started while an older one was still waiting on a line: its queue starts now.
+      if (gen !== st.generation && st.session && st.queue.length) void pump();
     }
   };
 
@@ -253,28 +259,30 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
   // ── The session's lines from the coach ──
   const loadLines = async (s: Session) => {
     const st = r.current;
+    const plan = plans().map((e) => ({ name: e.name, reps: e.reps, bodyweight: e.bodyweight, last: e.last, levelUp: e.levelUp, sets: e.sets.map((x) => ({ load: x.load, reps: x.reps })) }));
+    // The lines quote the plan's numbers, so they are reused only while the plan is the same.
+    const fingerprint = JSON.stringify(plan);
     try {
-      const kept = localStorage.getItem(LINES_KEY(s.date));
-      if (kept) {
-        st.lines = JSON.parse(kept) as Record<string, string>;
+      const kept = JSON.parse(localStorage.getItem(LINES_KEY(s.date)) ?? "null") as { fingerprint?: string; lines?: Record<string, string> } | null;
+      if (kept?.fingerprint === fingerprint && kept.lines) {
+        st.lines = kept.lines;
         return;
       }
     } catch {
       /* write fresh lines */
     }
-    const plan = plans().map((e) => ({ name: e.name, reps: e.reps, bodyweight: e.bodyweight, last: e.last, levelUp: e.levelUp, sets: e.sets.map((x) => ({ load: x.load, reps: x.reps })) }));
     try {
       const res = await fetch("/api/voice/script", { method: "POST", headers: { "content-type": "application/json", "x-tz": zone() }, body: JSON.stringify({ plan }) });
       const j = (await res.json().catch(() => null)) as { lines?: Record<string, string> | null; reason?: string } | null;
       if (res.ok && j?.lines) {
         st.lines = j.lines;
         try {
-          localStorage.setItem(LINES_KEY(s.date), JSON.stringify(j.lines)); // one paid call a day: a restart reuses them
+          localStorage.setItem(LINES_KEY(s.date), JSON.stringify({ fingerprint, lines: j.lines })); // a restart with the same plan reuses them
         } catch {
           /* kept for this session only */
         }
       } else if (j?.reason && r.current.session) {
-        setNote((n) => n ?? `Set calls only today. ${j.reason}`);
+        setNote((n) => (n && !n.startsWith("Ringer") ? n : `Set calls only today. ${j.reason}`));
       }
     } catch {
       /* the set calls carry the session */
@@ -286,6 +294,7 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     st.generation++;
     st.session = null;
     st.queue = [];
+    st.abort.abort();
     st.player?.stop();
     st.wake?.release().catch(() => {});
     st.wake = null;
@@ -314,6 +323,7 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     st.generation++;
     st.session = s;
     st.queue = [];
+    st.abort = new AbortController();
     st.clips.clear();
     st.lines = null;
     st.natural = true;
@@ -323,17 +333,18 @@ export function VoiceCoachProvider({ children }: { children: React.ReactNode }) 
     st.muted = false;
     st.voice = savedVoice();
     st.player ??= new VoicePlayer();
-    // Inside the tap: sound, the screen lock and the music's dip all need it.
+    // Inside the tap: sound and the screen lock both need it.
     const unlocking = st.player.unlock();
     void holdScreen();
-    st.audioSession = setAudioSession("transient");
+    st.audioSession = setAudioSession("ambient");
     st.startedAt = performance.now();
     const opener = openerLine(s.focus, s.names.length);
     void clipFor(opener);
     setSession(s);
     setStatus("starting");
     setMuted(false);
-    setNote(null);
+    // An iPhone mutes this kind of sound with the ringer switch; said once, at the start.
+    setNote(/iPhone|iPad/.test(navigator.userAgent) ? "Ringer switch on to hear the coach. It plays over your music." : null);
     setCaption(null);
     const gen = st.generation;
     void (async () => {

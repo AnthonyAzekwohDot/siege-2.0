@@ -39,8 +39,10 @@ export async function POST(request: NextRequest) {
   if (!body.success) return NextResponse.json({ error: "Send today's plan." }, { status: 400 });
   const tz = zoneFrom(request.headers.get("x-tz"));
   const weekday = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "long" }).format(new Date()).toLowerCase();
-  const today = new Set((WORKOUT_SCHEDULE.find((d) => d.day === weekday)?.exercises ?? []).map((e) => e.name));
-  if (!body.data.plan.every((p) => today.has(p.name))) return NextResponse.json({ error: "That is not today's workout." }, { status: 400 });
+  // Exactly today's exercises, each once, in the programme's order: nothing more, less, or from another day.
+  const today = (WORKOUT_SCHEDULE.find((d) => d.day === weekday)?.exercises ?? []).map((e) => e.name);
+  const sent = body.data.plan.map((p) => p.name);
+  if (sent.length !== today.length || sent.some((n, i) => n !== today[i])) return NextResponse.json({ error: "That is not today's workout." }, { status: 400 });
   const result = await withZone(tz, () => writeScript(tz, body.data.plan));
   return NextResponse.json(result, { headers: { "cache-control": "no-store" } });
 }

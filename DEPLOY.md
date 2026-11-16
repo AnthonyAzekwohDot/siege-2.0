@@ -23,7 +23,7 @@
 select at, device, data from voice_report order by at desc limit 5;
 ```
 
-`unlocked` (sound started from the tap), `firstPlay` (`ended` is the natural voice heard to its end), `wakeLock` (`held`: the screen stays on), `audioSession` (`transient`: music dips while it speaks), `natural` and `naturalReason`. Desktop tests prove the logic, not an iPhone's speaker: only these reports and his ears do.
+`unlocked` (sound started from the tap), `firstPlay` (`ended` is the natural voice heard to its end), `wakeLock` (`held`: the screen stays on), `audioSession` (`ambient`: it plays over his music and the ringer switch mutes it; WebKit maps `transient` and `ambient` to AVAudioSessionCategoryAmbient, `playback` to Playback, which plays through silent mode but stops his music, and no type lowers other apps' audio), `natural` and `naturalReason`. Desktop tests prove the logic, not an iPhone's speaker: only these reports and his ears do.
 
 ## Signing in a device
 

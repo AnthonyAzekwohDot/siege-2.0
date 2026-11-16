@@ -121,7 +121,7 @@ export function CoachCard() {
         </Button>
         {hearing && <p className="text-xs text-[hsl(var(--muted-foreground))] mt-2 leading-relaxed">{hearing}</p>}
         <p className="text-xs text-[hsl(var(--muted-foreground))] mt-2 leading-relaxed">
-          On today&rsquo;s workout, Coach me through it talks you through each set and rest. Keep Siege open; the screen stays on.
+          On today&rsquo;s workout, Coach me through it talks you through each set and rest. Keep Siege open. On an iPhone it plays over your music and needs the ringer switch on.
         </p>
       </div>
     </section>

@@ -214,9 +214,14 @@ function ExerciseLogger({
     const wasDone = done;
     if (change.toggleDone) done = !done;
     const next: SetEntry = { ...base, load, reps, done, set: index + 1, ts: new Date().toISOString() };
-    logSet.mutate({ exerciseName: exercise.name, setIndex: index, entry: next, requiredSets: targetSets });
+    const ticked = !wasDone && done;
+    logSet.mutate(
+      { exerciseName: exercise.name, setIndex: index, entry: next, requiredSets: targetSets },
+      // A save that fails is undone on screen by the cache; the coach forgets the tick too, and calls the set again.
+      ticked ? { onError: () => voice.setUndone(date, exercise.name, index) } : undefined,
+    );
     // The set itself travels with the event: the cache shows it ticked only once the save's update lands.
-    if (!wasDone && done) voice.setDone(date, exercise.name, index, { load, reps }, isPR({ load, reps }));
+    if (ticked) voice.setDone(date, exercise.name, index, { load, reps }, isPR({ load, reps }));
     if (wasDone && !done) voice.setUndone(date, exercise.name, index);
   }
 
