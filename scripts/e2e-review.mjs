@@ -27,7 +27,17 @@ const check = (name, ok, detail = "") => {
 };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let serverLog = "";
-const app = spawn("node_modules/.bin/next", ["start", "-p", String(PORT)], { env: { ...process.env, DATABASE_URL: DB }, stdio: ["ignore", "pipe", "pipe"] });
+const app = spawn("node_modules/.bin/next", ["start", "-p", String(PORT)], { env: { ...process.env, DATABASE_URL: DB }, stdio: ["ignore", "pipe", "pipe"], detached: true }); // own process group: the CLI and its server go together
+
+// Stops the whole group (the CLI and the server it starts). Also on any exit, so a crash leaves nothing running.
+const stopServer = (sig) => {
+  try {
+    process.kill(-app.pid, sig);
+  } catch {}
+};
+process.on("exit", () => stopServer("SIGKILL"));
+// Signals do not run exit handlers, and the server's own group no longer receives a terminal's Ctrl-C.
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process.exit(1));
 app.stdout.on("data", (d) => (serverLog += d));
 app.stderr.on("data", (d) => (serverLog += d));
 for (let i = 0; i < 60; i++) {
@@ -194,9 +204,9 @@ try {
   await db.end();
   // A server still writing after this script exits would find its output pipe closed and spin on the
   // broken-pipe errors; so it is stopped, and killed if it does not stop.
-  app.kill("SIGTERM");
-  for (let i = 0; i < 20 && app.exitCode === null && app.signalCode === null; i++) await new Promise((r) => setTimeout(r, 150));
-  if (app.exitCode === null && app.signalCode === null) app.kill("SIGKILL");
+  stopServer("SIGTERM");
+  await new Promise((r) => setTimeout(r, 1500));
+  stopServer("SIGKILL");
   const failed = results.filter((r) => !r).length;
   out(`${results.length - failed}/${results.length} passed`);
   const errs = (serverLog.match(/\[siege\][^\n]*/g) ?? []).slice(-6);

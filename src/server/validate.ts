@@ -92,7 +92,7 @@ const SCHEMAS: Record<string, z.ZodTypeAny> = {
   getTonightLockStatus: onlyDay,
   markTonightLockShown: onlyDay,
   // Push
-  savePushSubscription: z.tuple([z.string().url().max(2000), z.string().max(200), z.string().max(60)]),
+  savePushSubscription: z.tuple([z.string().max(2000).regex(/^https:\/\/[^\s]+$/), z.string().regex(/^[A-Za-z0-9_-]{40,200}={0,2}$/), z.string().regex(/^[A-Za-z0-9_-]{10,60}={0,2}$/)]),
   deletePushSubscription: z.tuple([z.string().max(2000)]),
 };
 

@@ -26,8 +26,21 @@ export function localDateStr(d: Date = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: currentZone(), year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
 }
 
-/** The local date `days` days before now. */
-export const localDaysAgo = (days: number) => localDateStr(new Date(Date.now() - days * 86_400_000));
+/** Calendar arithmetic on a yyyy-MM-dd date, with no clock involved (so no daylight-saving edge). */
+export function addDays(ymd: string, days: number): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+/** The Monday on or before a yyyy-MM-dd date. */
+export function mondayOf(ymd: string): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0 is Sunday
+  return addDays(ymd, dow === 0 ? -6 : 1 - dow);
+}
+
+/** The local date `days` calendar days before today, in the request's zone. */
+export const localDaysAgo = (days: number) => addDays(localDateStr(), -days);
 
 /** Hour (0-23) and minute of an instant, in the request's zone. */
 export function localClock(d: Date = new Date()): { hour: number; minute: number } {

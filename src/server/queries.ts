@@ -5,7 +5,7 @@ import { calculateBMR, calculateTDEE, calculateWeightEMA, WALK_CALORIES, CALORIE
 
 // Local dates and clock times are the request's zone (src/server/zone.ts), as they were the device's
 // own when this code ran in the browser.
-import { localDateStr, localDaysAgo, localClock } from "@/server/zone";
+import { localDateStr, localDaysAgo, localClock, mondayOf } from "@/server/zone";
 
 import type {
   DailyLog,
@@ -769,12 +769,7 @@ export async function getDailyLogsHistory(days: number): Promise<DailyLog[]> {
 // ============ INSIGHTS ============
 
 function getWeekStart(dateStr: string): string {
-  // Parse as local date (append T12:00 to avoid UTC midnight edge cases)
-  const date = new Date(dateStr + "T12:00:00");
-  const day = date.getDay();
-  const diff = date.getDate() - day + (day === 0 ? -6 : 1);
-  date.setDate(diff);
-  return localDateStr(date);
+  return mondayOf(dateStr);
 }
 
 async function shouldShowInsight(profile: UserProfile, today: string): Promise<boolean> {

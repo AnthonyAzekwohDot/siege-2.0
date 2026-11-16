@@ -11,9 +11,9 @@ import { callCostMicros, dollars, fits, worstCaseMicros, type UsageLike } from "
 
 export const MODEL = "claude-opus-5-5";
 const BETAS = ["server-side-fallback-2026-07-01", "thinking-binding-controls-2026-08-01"] as const;
-/** The models `fallbacks: "default"` may hand a refused question to: Opus 5.5's allowed_fallback_models on
- *  /v1/models (16 Nov 2026). Each is priced into the reservation; a model not listed is still recorded,
- *  at a high price, when it answers. */
+/** The models `fallbacks: "default"` may hand a refused question to (it picks one): Opus 5.5's
+ *  allowed_fallback_models on /v1/models (16 Nov 2026). The dearest is priced into the reservation; a model
+ *  not listed is still recorded, at a high price, when it answers. */
 const FALLBACK_MODELS = ["claude-opus-4-8", "claude-opus-5"];
 const MAX_TOKENS = 8_000; // thinking included; the answers are a few lines
 /** A conversation past this size is closed (start a new one), which keeps every call and its reservation bounded. */
@@ -136,7 +136,7 @@ export async function coachTurn(input: { threadId?: string | null; text: string;
     // spending already counts every call under way at its own reservation.
     const requestBytes = Buffer.byteLength(JSON.stringify(thread.system)) + Buffer.byteLength(JSON.stringify(rows));
     if (requestBytes > MAX_REQUEST_BYTES) throw new CoachError(413, "This conversation has grown long. Start a new one with New.");
-    const reserve = worstCaseMicros(requestBytes, MAX_TOKENS, [MODEL, ...FALLBACK_MODELS]);
+    const reserve = worstCaseMicros(requestBytes, MAX_TOKENS, MODEL, FALLBACK_MODELS);
     if (!fits(state.spentMicros, reserve, state.capCents)) {
       throw new CoachError(402, `This question could take the month past its coach limit (${dollars(state.spentMicros)} of ${dollars(state.capCents * 10_000)} used). Raise the limit in Settings, or wait for the month to turn.`);
     }
@@ -186,7 +186,6 @@ export async function coachTurn(input: { threadId?: string | null; text: string;
   const work = (async () => {
     send({ t: "thread", id: thread.id, title: thread.title });
     let final: Anthropic.Beta.BetaMessage;
-    let began = false;
     try {
       const stream = anthropic().beta.messages.stream(
         {
@@ -203,16 +202,22 @@ export async function coachTurn(input: { threadId?: string | null; text: string;
         { signal: AbortSignal.timeout(DEADLINE_MS) },
       );
       for await (const ev of stream) {
-        if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
-          began = true;
-          send({ t: "text", d: ev.delta.text });
-        }
+        if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") send({ t: "text", d: ev.delta.text });
       }
       final = await stream.finalMessage();
     } catch (e) {
       const message = explain(e);
-      // Nothing generated costs nothing; a stream that broke after output began keeps its reservation.
-      await settle(prepared.usageId, { model: MODEL, cost: began ? prepared.reserve : 0, ok: false, error: `${e instanceof Error ? e.name : "error"}: ${message}`, note: began ? "interrupted after output began; the reserved cost is kept" : null }).catch(log("could not settle a failed call"));
+      // Only a refusal by HTTP status (the API turned the request away before a model ran) is known to cost
+      // nothing. Anything else (a stream cut after thinking or text, a timeout, the deadline) may have been
+      // billed with no usage to say how much, so it keeps its whole reservation.
+      const refusedUnrun = e instanceof Anthropic.APIError && typeof e.status === "number";
+      await settle(prepared.usageId, {
+        model: MODEL,
+        cost: refusedUnrun ? 0 : prepared.reserve,
+        ok: false,
+        error: `${e instanceof Error ? e.name : "error"}: ${message}`,
+        note: refusedUnrun ? null : "ended without its usage; the reserved cost is kept",
+      }).catch(log("could not settle a failed call"));
       await setAside();
       send({ t: "error", message });
       close();

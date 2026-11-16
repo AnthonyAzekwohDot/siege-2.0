@@ -3,7 +3,7 @@
 **Production is deployed from a local clone with the CLI** (`~/dev/siege-2.0`). The Vercel project `siege-2.0` (team `anthonys-projects-09dd0659`) has no Git link: merging on GitHub deploys nothing.
 
 1. `npx tsc --noEmit -p .` is clean and `npm run build` passes.
-2. Tests, against a **local copy** of the database, never production (Vercel connected the same Neon database to production, preview and development): `createdb -h localhost -p 54329 -U postgres siege`, load an export, `DATABASE_URL=postgresql://postgres@localhost:54329/siege node scripts/migrate.mjs`, then `node scripts/e2e-port.mjs` (41 checks) and `node scripts/e2e-review.mjs` (45; set `ANTHROPIC_API_KEY` for the one real coach question, about 3 cents).
+2. Tests, against a **local copy** of the database, never production (Vercel connected the same Neon database to production, preview and development): `createdb -h localhost -p 54329 -U postgres siege`, load an export, `DATABASE_URL=postgresql://postgres@localhost:54329/siege node scripts/migrate.mjs`, then `node scripts/e2e-port.mjs` (41 checks), `node scripts/e2e-hardening.mjs` (a stand-in Claude API, nothing billed) and `node scripts/e2e-review.mjs` (set `ANTHROPIC_API_KEY` for its two real coach questions, about 6 cents). Each prints `N/N passed`; use a fresh copy for each, since they change the data.
 3. Migrations first, if any are new: `DATABASE_URL=<DATABASE_URL_UNPOOLED from .env.local> node scripts/migrate.mjs`. They are additive, so the running deployment keeps working.
 4. `vercel deploy --prod --scope anthonys-projects-09dd0659`.
 5. Check, with `CRON_SECRET`: `/api/cron/coach-probe` answers `ok: true` and its `key` matches `shasum -a 256 < ~/.config/atelier/anthropic.key | cut -c1-8`. Without a session, `POST /api/data` answers 401 and `/` redirects to `/pair`.
@@ -43,4 +43,4 @@ The link works once, for 30 minutes, and is never printed. The iPhone's installe
 
 - **Vercel CLI 56 `env add` stores an empty value.** Set variables through the REST API.
 - **`.env.local` quotes its values.** A script that reads it must strip the quotes, or a good token reads as refused (Next strips them itself).
-- A test server left running after its script exits finds its output pipe closed and spins at 100% CPU on broken-pipe errors, ignoring SIGTERM; the test scripts kill theirs with SIGKILL if needed.
+- `next start` runs the server as a child process. A test that dies without stopping it leaves an orphaned `next-server` holding the test database (and, with its output pipe closed, it can spin at 100% CPU). The test scripts start it in its own process group and kill the group on every exit; if a run is cut short, check `lsof -nP -iTCP:3240-3247 -sTCP:LISTEN`.

@@ -49,15 +49,18 @@ export function callCostMicros(requested: string, final: { model: string; usage:
 /** Tokens the API may add around a request (role markers, the thinking set-up). */
 const OVERHEAD_TOKENS = 4_000;
 
-/** The most one call can cost. Every model that may take part (the one asked for, then each allowed
- *  fallback; entries are distinct, so one attempt each) reads the whole request as cache writes and writes
- *  max_tokens, at the dearest of their prices. A token is at least one byte, so the request's size in bytes
- *  bounds its tokens. */
-export function worstCaseMicros(requestBytes: number, maxTokens: number, models: string[]): number {
-  const p = models.map(priceOf);
-  const inRate = Math.max(...p.map((x) => Math.max(x.input, x.cacheWrite)));
-  const outRate = Math.max(...p.map((x) => x.output));
-  return models.length * Math.ceil((requestBytes + OVERHEAD_TOKENS) * inRate + maxTokens * outRate);
+/** The most one call can cost. `fallbacks: "default"` hands a refused question to one model, picked by the
+ *  kind of refusal from those allowed, so a call is at most two attempts: the model asked for, then the
+ *  dearest allowed fallback, which also reads the refused attempt's partial text (at most max_tokens). Each
+ *  attempt reads its input as cache writes and writes max_tokens. A token is at least one byte, so the
+ *  request's size in bytes bounds its tokens. */
+export function worstCaseMicros(requestBytes: number, maxTokens: number, primary: string, fallbacks: string[]): number {
+  const inRate = (p: Price) => Math.max(p.input, p.cacheWrite);
+  const input = requestBytes + OVERHEAD_TOKENS;
+  const first = priceOf(primary);
+  const asked = Math.ceil(input * inRate(first) + maxTokens * first.output);
+  const fallback = Math.max(0, ...fallbacks.map(priceOf).map((p) => Math.ceil((input + maxTokens) * inRate(p) + maxTokens * p.output)));
+  return asked + fallback;
 }
 
 /** Whether a call reserved at `reserveMicros` fits under the month's limit. Calls under way count at

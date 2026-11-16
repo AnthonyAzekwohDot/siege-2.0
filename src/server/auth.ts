@@ -49,19 +49,19 @@ export type PairResult = { ok: true; token: string } | { ok: false; status: numb
 /** Trades a code for a new session. Ten wrong codes from one address in 15 minutes and that address is
  *  refused for a while. There is deliberately no limit across all addresses: a code is 40 bits and lives
  *  ten minutes, so guessing from many addresses at once is still hopeless, and a global limit would only
- *  let a stranger lock the owner out. One transaction under the writer lock, so a burst of guesses cannot
- *  all read the same count, and a code is spent only if its session is created with it. */
+ *  let a stranger lock the owner out. One transaction under a lock of the address's own (not the writers'
+ *  lock, so guessing never holds up his data), so a burst cannot all read the same count; and a code is
+ *  spent only if its session is created with it. Two devices racing for one code are settled by the row. */
 export async function redeemCode(request: NextRequest, typed: string, label: string): Promise<PairResult> {
   const ipHash = hash(`siege:${clientIp(request)}`);
   const code = normaliseCode(typed);
+  const tooMany = { ok: false as const, status: 429, error: "Too many wrong codes. Wait a few minutes, then make a new code." };
+  const failures = () => query<{ mine: number }>("select count(*)::int as mine from auth_failure where ip_hash = $1 and at > now() - interval '15 minutes'", [ipHash]);
+  // An address already refused is answered without a transaction, so a flood of guesses holds nothing open.
+  if ((await failures()).rows[0].mine >= 10) return tooMany;
+  // Then the count is taken again, authoritatively, under a lock of this address's own.
   return transaction(async (): Promise<PairResult> => {
-    const recent = await query<{ mine: number }>(
-      "select count(*)::int as mine from auth_failure where ip_hash = $1 and at > now() - interval '15 minutes'",
-      [ipHash],
-    );
-    if (recent.rows[0].mine >= 10) {
-      return { ok: false, status: 429, error: "Too many wrong codes. Wait a few minutes, then make a new code." };
-    }
+    if ((await failures()).rows[0].mine >= 10) return tooMany;
     const used = /^[0-9A-Z]{8}$/.test(code)
       ? await query("update pairing_code set used_at = now() where code_hash = $1 and used_at is null and expires_at > now() returning id", [hash(code)])
       : { rowCount: 0 };
@@ -78,7 +78,7 @@ export async function redeemCode(request: NextRequest, typed: string, label: str
       SESSION_DAYS,
     ]);
     return { ok: true, token };
-  });
+  }, `pair:${ipHash}`);
 }
 
 export function setSessionCookie(response: NextResponse, request: NextRequest, token: string) {

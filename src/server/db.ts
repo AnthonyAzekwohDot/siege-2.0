@@ -43,12 +43,15 @@ export const query = <R extends pg.QueryResultRow = pg.QueryResultRow>(text: str
  * row, and a function that writes twice (a walk and its exertion) commits both or neither. Siege has one
  * user, so one lock costs nothing.
  */
-export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
+/** `scope`: take a lock of its own instead of the writers' lock (the two-key form, a separate lock space),
+ *  for work that must neither wait behind Siege's writes nor hold them up. */
+export async function transaction<T>(fn: () => Promise<T>, scope?: string): Promise<T> {
   if (current.getStore()) return fn(); // already inside one
   const client = await pool().connect();
   try {
     await client.query("begin");
-    await client.query("select pg_advisory_xact_lock(7342019)");
+    if (scope === undefined) await client.query("select pg_advisory_xact_lock(7342019)");
+    else await client.query("select pg_advisory_xact_lock(7342020, hashtext($1))", [scope]);
     const out = await current.run(client, fn);
     await client.query("commit");
     return out;

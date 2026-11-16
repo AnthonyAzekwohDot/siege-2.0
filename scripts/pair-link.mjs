@@ -18,7 +18,7 @@ const r = await c.query("insert into pairing_code (code_hash, expires_at) values
   createHash("sha256").update(chars).digest("base64url"),
 ]);
 await c.end();
-const dir = `${homedir()}/.config/siege`;
+const dir = process.env.SIEGE_CONFIG_DIR || `${homedir()}/.config/siege`; // tests point this elsewhere
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 const file = `${dir}/pair-link.txt`;
 // Written private from its first byte (a new file takes the mode it is created with), then moved into place.

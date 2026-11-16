@@ -25,7 +25,17 @@ const check = (name, ok, detail = "") => {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let log = "";
 // A key OpenAI will refuse: the food route then reaches the rate limiter, records the call, and fails safely.
-const app = spawn("node_modules/.bin/next", ["start", "-p", String(PORT)], { env: { ...process.env, DATABASE_URL: DB, OPENAI_API_KEY: "sk-test-not-a-real-key" }, stdio: ["ignore", "pipe", "pipe"] });
+const app = spawn("node_modules/.bin/next", ["start", "-p", String(PORT)], { env: { ...process.env, DATABASE_URL: DB, OPENAI_API_KEY: "sk-test-not-a-real-key" }, stdio: ["ignore", "pipe", "pipe"], detached: true }); // own process group: the CLI and its server go together
+
+// Stops the whole group (the CLI and the server it starts). Also on any exit, so a crash leaves nothing running.
+const stopServer = (sig) => {
+  try {
+    process.kill(-app.pid, sig);
+  } catch {}
+};
+process.on("exit", () => stopServer("SIGKILL"));
+// Signals do not run exit handlers, and the server's own group no longer receives a terminal's Ctrl-C.
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process.exit(1));
 app.stdout.on("data", (d) => (log += d));
 app.stderr.on("data", (d) => (log += d));
 for (let i = 0; i < 60; i++) {
@@ -112,7 +122,7 @@ try {
   await call("deletePushSubscription", "https://fcm.googleapis.com/fcm/send/test-endpoint");
   const subsAfter = (await db.query("select count(*)::int as n from push_subscriptions")).rows[0].n;
   check("a push subscription saves and deletes", subs === 1 && subsAfter === 0);
-  check("a bad push endpoint is refused", (await rpc("savePushSubscription", ["http://evil.example/x", "B".repeat(87), "a".repeat(22)])).status === 500);
+  check("a bad push endpoint is refused", (await rpc("savePushSubscription", ["http://evil.example/x", "B".repeat(87), "a".repeat(22)])).status === 400);
 
   // The rate limiter counts through the server database (the OpenAI call itself fails without a key here).
   const before = (await db.query("select count(*)::int as n from ai_usage")).rows[0].n;
@@ -171,9 +181,9 @@ try {
   await db.end();
   // A server still writing after this script exits would find its output pipe closed and spin on the
   // broken-pipe errors; so it is stopped, and killed if it does not stop.
-  app.kill("SIGTERM");
-  for (let i = 0; i < 20 && app.exitCode === null && app.signalCode === null; i++) await new Promise((r) => setTimeout(r, 150));
-  if (app.exitCode === null && app.signalCode === null) app.kill("SIGKILL");
+  stopServer("SIGTERM");
+  await new Promise((r) => setTimeout(r, 1500));
+  stopServer("SIGKILL");
   const failed = results.filter((r) => !r).length;
   console.log(`${results.length - failed}/${results.length} passed`);
   const errs = (log.match(/\[siege\][^\n]*/g) ?? []).slice(-5);

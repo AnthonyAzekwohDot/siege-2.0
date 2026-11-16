@@ -3,10 +3,10 @@
 // DATABASE_URL=postgresql://... node scripts/e2e-hardening.mjs   (npm run build first)
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 const req = createRequire("/Users/anthonyazekwoh/dev/atelier/package.json");
 const { webkit, chromium } = req("playwright-core");
 const pg = req("pg");
@@ -43,6 +43,14 @@ const server = createServer((rq, res) => {
       return res.end(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }));
     }
     await wait(stub.delay);
+    if (stub.mode === "think-break") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      sse(res, "message_start", { message: { id: "msg_stub", type: "message", role: "assistant", model: "claude-opus-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1000, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } });
+      sse(res, "content_block_start", { index: 0, content_block: { type: "thinking", thinking: "", signature: "" } });
+      sse(res, "content_block_delta", { index: 0, delta: { type: "thinking_delta", thinking: "Weighing today's lifts." } });
+      await wait(200);
+      return res.socket.destroy();
+    }
     const model = stub.mode === "fallback" ? "claude-opus-4-8" : "claude-opus-5-5";
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     sse(res, "message_start", { message: { id: "msg_stub", type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1000, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } });
@@ -68,9 +76,19 @@ const server = createServer((rq, res) => {
 await new Promise((r) => server.listen(STUB_PORT, "127.0.0.1", r));
 
 const app = spawn("node_modules/.bin/next", ["start", "-p", String(PORT)], {
+  detached: true, // its own process group: next start runs the server as a child, and both must go
   env: { ...process.env, DATABASE_URL: DB, ANTHROPIC_API_KEY: "sk-ant-test-stand-in", ANTHROPIC_BASE_URL: `http://127.0.0.1:${STUB_PORT}` },
   stdio: ["ignore", "pipe", "pipe"],
 });
+// Stops the whole group (the CLI and the server it starts). Also on any exit, so a crash leaves nothing running.
+const stopServer = (sig) => {
+  try {
+    process.kill(-app.pid, sig);
+  } catch {}
+};
+process.on("exit", () => stopServer("SIGKILL"));
+// Signals do not run exit handlers, and the server's own group no longer receives a terminal's Ctrl-C.
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => process.exit(1));
 let serverLog = "";
 app.stdout.on("data", (d) => (serverLog += d));
 app.stderr.on("data", (d) => (serverLog += d));
@@ -145,6 +163,11 @@ try {
   const mind = await call("addMindEntry", today, { blockId: "draw-am", blockTitle: "Drawing", category: "drawing", plannedMinutes: 45 });
   const entry = mind.entries.find((e) => e.blockId === "draw-am");
   check("a Mind entry with a made-up status is refused", (await rpc("updateMindEntry", [today, entry.id, { status: "nonsense" }])).status === 400);
+  // Exactly what the completion dialog sends (src/app/mind/page.tsx), with no photo and with one.
+  const dialog = { status: "done", actualMinutes: 45, rating: 3, note: "", fundamentals: ["gesture"], stretchLevel: "stretch", masterReference: undefined, artefactUrl: undefined, completedAt: new Date().toISOString() };
+  check("the completion dialog's own update goes through, without a photo", (await rpc("updateMindEntry", [today, entry.id, dialog])).status === 200);
+  check("and with a photo Siege kept", (await rpc("updateMindEntry", [today, entry.id, { ...dialog, artefactUrl: "/api/artefacts/sessions/0b5e9c3a-1d2f-4e6a-9b7c-8d9e0f1a2b3c.jpg" }])).status === 200);
+  check("a malformed push subscription is refused as a bad request, not a server error", (await rpc("savePushSubscription", ["http://evil.example/x", "B".repeat(87), "a".repeat(22)])).status === 400);
   const upd = await rpc("updateMindEntry", [today, entry.id, { note: "kept", bogus: "dropped", id: "hijack" }]);
   const after = (await call("getOrCreateMindLog", today)).entries.find((e) => e.blockId === "draw-am");
   check("a Mind update keeps the fields it may change and drops the rest", upd.status === 200 && after.note === "kept" && !("bogus" in after) && after.id === entry.id, `${upd.status} ${JSON.stringify(after).slice(0, 120)}`);
@@ -262,8 +285,9 @@ try {
   await page.goto(`${BASE}/pair#%`, { waitUntil: "networkidle" });
   const damaged = await page.getByRole("alert").first().textContent().catch(() => "");
   check("a damaged setup link is explained, the page still works", errors.length === 0 && /damaged/i.test(damaged ?? "") && (await page.locator("input").first().isEnabled()), `${errors.join("; ")} ${damaged}`);
-  execFileSync(process.execPath, ["scripts/pair-link.mjs", BASE], { env: { ...process.env, DATABASE_URL: DB }, encoding: "utf8" });
-  const dir = `${homedir()}/.config/siege`;
+  // A directory of the test's own: the real ~/.config/siege is never touched.
+  const dir = mkdtempSync(`${tmpdir()}/siege-link-`);
+  execFileSync(process.execPath, ["scripts/pair-link.mjs", BASE], { env: { ...process.env, DATABASE_URL: DB, SIEGE_CONFIG_DIR: dir }, encoding: "utf8" });
   const mode = statSync(`${dir}/pair-link.txt`).mode & 0o777;
   check("the setup-link file is readable by its owner only, with no temporary file left", mode === 0o600 && !readdirSync(dir).some((f) => f.endsWith(".tmp")), mode.toString(8));
   const link = readFileSync(`${dir}/pair-link.txt`, "utf8").trim();
@@ -272,14 +296,14 @@ try {
   await p2.goto(link);
   await p2.waitForURL((u) => !u.pathname.startsWith("/pair"), { timeout: 15_000 }).catch(() => {});
   check("the setup link signs a fresh browser in", !new URL(p2.url()).pathname.startsWith("/pair"), new URL(p2.url()).pathname);
-  writeFileSync(`${dir}/pair-link.txt`, "", { mode: 0o600 });
+  rmSync(dir, { recursive: true, force: true });
 
   // ── The coach: a hard monthly limit, every attempt counted, a bounded call, and recovery ──
-  await db.query("update user_profiles set coach_enabled = true, coach_cap_cents = 50 where id = 'default-user'");
+  await db.query("update user_profiles set coach_enabled = true, coach_cap_cents = 40 where id = 'default-user'");
   const [threads0, usage0, asks0] = [await count("coach_thread"), await count("coach_usage"), stub.requests.length];
   const capped = await ask("What's my plan today?");
   const cappedBody = await capped.json().catch(() => ({}));
-  check("with $0.50 left, a question that could cost more is refused before anything is sent", capped.status === 402 && /past its coach limit/.test(cappedBody.error ?? "") && stub.requests.length === asks0, `${capped.status} ${cappedBody.error}`);
+  check("with $0.40 left (below any question's worst case), a question that could cost more is refused before anything is sent", capped.status === 402 && /past its coach limit/.test(cappedBody.error ?? "") && stub.requests.length === asks0, `${capped.status} ${cappedBody.error}`);
   check("and leaves nothing behind", (await count("coach_thread")) === threads0 && (await count("coach_usage")) === usage0);
   await db.query("update user_profiles set coach_cap_cents = 1000 where id = 'default-user'");
 
@@ -293,8 +317,8 @@ try {
   const t = (await db.query("select system from coach_thread where id = $1", [threadId])).rows[0];
   const rows = (await db.query("select role, content from coach_message where thread_id = $1 and note is distinct from 'unanswered' and role <> 'assistant' order by seq", [threadId])).rows;
   const bytes = Buffer.byteLength(JSON.stringify(t.system)) + Buffer.byteLength(JSON.stringify(rows));
-  const expected = 3 * Math.ceil((bytes + 4000) * 6.25 + 8000 * 25);
-  check("while it answers, the question holds its worst case: three models, the whole request as cache writes, 8,000 out", held.length === 1 && Number(held[0].cost_micros) === expected, `${held.map((h) => h.cost_micros)} vs ${expected}`);
+  const expected = Math.ceil((bytes + 4000) * 5 + 8000 * 20) + Math.ceil((bytes + 4000 + 8000) * 6.25 + 8000 * 25);
+  check("while it answers, the question holds its worst case: Opus 5.5, then the dearest fallback reading its partial text", held.length === 1 && Number(held[0].cost_micros) === expected, `${held.map((h) => h.cost_micros)} vs ${expected}`);
   check("the call asks for 8,000 tokens at most, with default fallbacks", sent?.body.max_tokens === 8000 && sent?.body.fallbacks === "default" && /server-side-fallback/.test(sent?.headers["anthropic-beta"] ?? ""), `${sent?.body.max_tokens} ${sent?.body.fallbacks}`);
   const u1 = await lastUsage();
   check("a fallback answer is billed for both attempts, each at its own price ($0.024, not $0.010)", ev1.some((e) => e.t === "done") && Number(u1.cost_micros) === 24000 && u1.ok === true, `${u1.cost_micros} ${u1.ok}`);
@@ -314,7 +338,15 @@ try {
   const ev3 = await events(r3);
   await wait(500);
   const u3 = await lastUsage();
-  check("a stream cut after output began keeps its reservation, marked as such", ev3.some((e) => e.t === "text") && ev3.some((e) => e.t === "error") && u3.ok === false && Number(u3.cost_micros) === Number(reserved3) && /interrupted/.test(u3.note ?? ""), `${u3.cost_micros} ${reserved3} ${u3.note}`);
+  check("a stream cut after text keeps its reservation, marked as such", ev3.some((e) => e.t === "text") && ev3.some((e) => e.t === "error") && u3.ok === false && Number(u3.cost_micros) === Number(reserved3) && /reserved cost is kept/.test(u3.note ?? ""), `${u3.cost_micros} ${reserved3} ${u3.note}`);
+
+  stub.mode = "think-break";
+  const r3b = await ask("And my food?", threadId);
+  const reserved3b = (await db.query("select cost_micros from coach_usage where ok is null")).rows[0]?.cost_micros;
+  const ev3b = await events(r3b);
+  await wait(500);
+  const u3b = await lastUsage();
+  check("a stream cut after thinking, before any text, keeps its reservation too", !ev3b.some((e) => e.t === "text") && ev3b.some((e) => e.t === "error") && u3b.ok === false && Number(u3b.cost_micros) === Number(reserved3b) && Number(reserved3b) > 0, `${u3b.cost_micros} ${reserved3b}`);
 
   // A function stopped mid-answer: its question dangles, the thread is still marked busy, the reservation unsettled.
   stub.mode = "ok";
@@ -356,9 +388,9 @@ try {
     if (blobs.length) await del(blobs.map((b) => b.url), { token: env });
     out(`test photo removed: ${blobs.length}`);
   }
-  app.kill("SIGTERM");
-  for (let i = 0; i < 20 && app.exitCode === null && app.signalCode === null; i++) await wait(150);
-  if (app.exitCode === null && app.signalCode === null) app.kill("SIGKILL");
+  stopServer("SIGTERM");
+  await new Promise((r) => setTimeout(r, 1500));
+  stopServer("SIGKILL");
   server.close();
   // The stand-in trigger's failure prints as a multi-line database error; anything else is unexpected.
   const errs = serverLog.split("\n").filter((l) => /error|unhandled/i.test(l) && !/stand-in failure|severity: 'ERROR'|Not a push endpoint|could not answer|did not answer|busy/i.test(l));
