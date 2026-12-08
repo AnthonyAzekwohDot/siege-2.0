@@ -1,19 +1,21 @@
 "use client";
 
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
+import { useToday } from "@/hooks/use-date";
+import Link from "next/link";
+import { Dumbbell, ChevronRight, MessageCircle } from "lucide-react";
 
 import * as queries from "@/lib/queries";
 import { calculateDailyBudget } from "@/lib/calculations";
-import { WORKOUT_SCHEDULE, getTrainingPhase } from "@/lib/constants";
+import { getTrainingPhase, planFor, resolvePlace } from "@/lib/constants";
 import { getSprintProgress, projectFatLoss, defaultProteinFloor, totalProtein } from "@/lib/sprint";
 import { summariseAdherence } from "@/lib/adherence";
 import type { DailyLog, DayOfWeek, InsertMeal, PhotoAnalysis } from "@/lib/types";
 
 import { StepRing } from "@/components/dashboard/step-ring";
 import { CalorieBar } from "@/components/dashboard/calorie-bar";
-import { WorkoutCard } from "@/components/dashboard/workout-card";
 import { MealForm } from "@/components/dashboard/meal-form";
 import { FoodSearch } from "@/components/dashboard/food-search";
 import { StepInput } from "@/components/dashboard/step-input";
@@ -32,8 +34,8 @@ import { ProteinBar } from "@/components/sprint/protein-bar";
 
 export default function DashboardPage() {
   const queryClient = useQueryClient();
-  const [today] = useState(() => new Date());
-  const dateKey = format(today, "yyyy-MM-dd");
+  const dateKey = useToday(); // live yyyy-MM-dd — survives crossing midnight with the app open
+  const today = useMemo(() => new Date(`${dateKey}T00:00:00`), [dateKey]);
   const dayName = format(today, "EEEE");
   const fullDate = format(today, "MMMM d, yyyy");
 
@@ -53,13 +55,11 @@ export default function DashboardPage() {
     queryFn: () => queries.getOrCreateDailyLog(dateKey),
   });
 
+  // Keep the query pure (a read must not write). generateInsight is idempotent;
+  // the "mark shown" write happens once in an effect after the insight resolves.
   const { data: insight } = useQuery({
     queryKey: ["insight", dateKey],
-    queryFn: async () => {
-      const result = await queries.generateInsight(dateKey);
-      if (result) await queries.markInsightShown(dateKey);
-      return result;
-    },
+    queryFn: () => queries.generateInsight(dateKey),
     staleTime: 30 * 60 * 1000,
   });
 
@@ -110,8 +110,16 @@ export default function DashboardPage() {
   // ---------- Derived data ----------
   const todaySchedule = useMemo(() => {
     const dow = format(today, "EEEE").toLowerCase() as DayOfWeek;
-    return WORKOUT_SCHEDULE.find((s) => s.day === dow) ?? null;
-  }, [today]);
+    // Today's plan of the place today is trained in (the Workout page's Home or Gym switch).
+    return planFor(resolvePlace(dailyLog?.place, userProfile?.training_place), dow) ?? null;
+  }, [today, dailyLog?.place, userProfile?.training_place]);
+
+  const workoutProgress = useMemo(() => {
+    const exercises = todaySchedule?.exercises ?? [];
+    const logs = dailyLog?.exercise_logs ?? {};
+    const done = exercises.filter((e) => (logs[e.name] ?? []).some((s) => s && s.done)).length;
+    return { done, total: exercises.length };
+  }, [todaySchedule, dailyLog]);
 
   const phase = useMemo(
     () => getTrainingPhase(userProfile?.sprint_start_date, dateKey),
@@ -160,6 +168,16 @@ export default function DashboardPage() {
     if (!dailyLog) return 0;
     return dailyLog.meals.reduce((sum, m) => sum + m.calories, 0);
   }, [dailyLog]);
+
+  // Mark the insight shown once per date, after it resolves (kept out of the
+  // read query so the query stays a pure read).
+  const markedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (insight && markedRef.current !== dateKey) {
+      markedRef.current = dateKey;
+      queries.markInsightShown(dateKey).catch(() => { markedRef.current = null; });
+    }
+  }, [insight, dateKey]);
 
   // ---------- Optimistic helper ----------
   function optimisticDailyLog(updater: (prev: DailyLog) => DailyLog) {
@@ -227,52 +245,6 @@ export default function DashboardPage() {
               photoAnalysis: meal.photoAnalysis,
             },
           ],
-        });
-      }
-      return { previous };
-    },
-    onError: (_err, _arg, context) => {
-      if (context?.previous) {
-        queryClient.setQueryData(["daily-log", dateKey], context.previous);
-      }
-    },
-    onSuccess: (data) => {
-      queryClient.setQueryData(["daily-log", dateKey], data);
-    },
-  });
-
-  const toggleMorningWalkMutation = useMutation<DailyLog, Error, void, { previous?: DailyLog }>({
-    mutationFn: () => queries.toggleMorningWalk(dateKey),
-    onMutate: async () => {
-      await queryClient.cancelQueries({ queryKey: ["daily-log", dateKey] });
-      const previous = queryClient.getQueryData<DailyLog>(["daily-log", dateKey]);
-      if (previous) {
-        queryClient.setQueryData(["daily-log", dateKey], {
-          ...previous,
-          morning_walk_completed: !previous.morning_walk_completed,
-        });
-      }
-      return { previous };
-    },
-    onError: (_err, _arg, context) => {
-      if (context?.previous) {
-        queryClient.setQueryData(["daily-log", dateKey], context.previous);
-      }
-    },
-    onSuccess: (data) => {
-      queryClient.setQueryData(["daily-log", dateKey], data);
-    },
-  });
-
-  const toggleEveningWalkMutation = useMutation<DailyLog, Error, void, { previous?: DailyLog }>({
-    mutationFn: () => queries.toggleEveningWalk(dateKey),
-    onMutate: async () => {
-      await queryClient.cancelQueries({ queryKey: ["daily-log", dateKey] });
-      const previous = queryClient.getQueryData<DailyLog>(["daily-log", dateKey]);
-      if (previous) {
-        queryClient.setQueryData(["daily-log", dateKey], {
-          ...previous,
-          evening_walk_completed: !previous.evening_walk_completed,
         });
       }
       return { previous };
@@ -431,6 +403,52 @@ export default function DashboardPage() {
         projection={projection}
       />
 
+      {/* ---------- Today's Workout (summary → Workout tab), first: the day's main action (16 Nov 2026) ---------- */}
+      {todaySchedule && (
+        <Link
+          href="/schedule"
+          className="glass-card flex items-center gap-4 p-5 active:scale-[0.99] transition-transform"
+        >
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--chart-2))/0.15]">
+            <Dumbbell className="h-5 w-5 text-[hsl(var(--chart-2))]" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-semibold uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+              Today&apos;s Workout
+            </h3>
+            <p className="truncate text-base font-bold text-[hsl(var(--foreground))]">
+              {todaySchedule.focus}
+            </p>
+            <p className="text-xs text-[hsl(var(--muted-foreground))]">
+              {workoutProgress.total === 0
+                ? "Rest day, the work is the walk"
+                : workoutProgress.done >= workoutProgress.total
+                  ? "Done, line held"
+                  : `${workoutProgress.done}/${workoutProgress.total} done, tap to log`}
+            </p>
+          </div>
+          <ChevronRight className="h-5 w-5 shrink-0 text-[hsl(var(--muted-foreground))]" />
+        </Link>
+      )}
+
+      {/* ---------- Coach (16 Nov 2026) ---------- */}
+      <Link
+        href="/coach"
+        className="glass-card flex items-center gap-4 p-5 active:scale-[0.99] transition-transform"
+      >
+        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[hsl(var(--primary))/0.12]">
+          <MessageCircle className="h-5 w-5 text-[hsl(var(--primary))]" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
+            Coach
+          </h3>
+          <p className="text-base font-bold text-[hsl(var(--foreground))]">Ask about today</p>
+          <p className="text-xs text-[hsl(var(--muted-foreground))]">Loads, food left, how the week is going</p>
+        </div>
+        <ChevronRight className="h-5 w-5 shrink-0 text-[hsl(var(--muted-foreground))]" />
+      </Link>
+
       {/* ---------- Line Held (body + mind + streak) ---------- */}
       {adherence && <LineHeldCard lineHeld={adherence.today} streak={adherence.streak} />}
 
@@ -514,7 +532,9 @@ export default function DashboardPage() {
         {/* Fruit checkbox */}
         <button
           onClick={() => toggleFruitMutation.mutate()}
-          className="flex items-center gap-3 mt-4 py-2 w-full active:opacity-70 transition-opacity"
+          role="switch"
+          aria-checked={dailyLog.fruit_eaten}
+          className="flex items-center gap-3 mt-4 min-h-[44px] py-2 w-full active:opacity-70 transition-opacity"
         >
           <div
             className={`w-6 h-6 rounded-lg flex items-center justify-center transition-colors ${
@@ -562,7 +582,7 @@ export default function DashboardPage() {
 
         {/* Error feedback */}
         {analysisError && (
-          <p className="text-xs text-[hsl(var(--destructive))] mt-2">{analysisError}</p>
+          <p role="alert" className="text-xs text-[hsl(var(--destructive))] mt-2">{analysisError}</p>
         )}
 
         {/* Action buttons */}
@@ -643,19 +663,6 @@ export default function DashboardPage() {
         />
       </section>
 
-      {/* ---------- Workout Card ---------- */}
-      {todaySchedule && (
-        <WorkoutCard
-          schedule={todaySchedule}
-          date={dateKey}
-          exerciseLogs={dailyLog.exercise_logs ?? {}}
-          morningWalkCompleted={dailyLog.morning_walk_completed}
-          eveningWalkCompleted={dailyLog.evening_walk_completed}
-          phase={phase}
-          onToggleMorningWalk={() => toggleMorningWalkMutation.mutate()}
-          onToggleEveningWalk={() => toggleEveningWalkMutation.mutate()}
-        />
-      )}
     </div>
   );
 }

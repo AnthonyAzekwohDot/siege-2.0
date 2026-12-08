@@ -1,7 +1,9 @@
 "use client";
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import type { ReviewView } from "@/server/coach/workout";
 import {
+  rateSet,
   getOrCreateDailyLog,
   getAllLogs,
   updateSteps,
@@ -29,7 +31,7 @@ import {
   upsertSet,
   getExerciseHistory,
 } from "@/lib/queries";
-import type { InsertMeal, InsertExertion, UpdateUserProfile, MindLogEntry, SetEntry, DailyLog } from "@/lib/types";
+import type { InsertMeal, InsertExertion, UpdateUserProfile, MindLogEntry, SetEntry, DailyLog, Place } from "@/lib/types";
 
 // ============ QUERY HOOKS ============
 
@@ -247,15 +249,18 @@ export function useLogSet(date: string) {
   return useMutation<
     DailyLog,
     Error,
-    { exerciseName: string; setIndex: number; entry: SetEntry },
+    { exerciseName: string; setIndex: number; entry: SetEntry; requiredSets?: number; place?: Place },
     { previous?: DailyLog }
   >({
     // Serialize all set writes for the day so the read-modify-write of the
     // exercise_logs JSONB can't race and drop a set (last-write-wins).
     scope: { id: `logset-${date}` },
-    mutationFn: ({ exerciseName, setIndex, entry }) =>
-      upsertSet(date, exerciseName, setIndex, entry),
-    onMutate: async ({ exerciseName, setIndex, entry }) => {
+    // The coach's review waits on this key until the day's last set has been saved.
+    mutationKey: ["logset", date],
+    // The plan on screen goes with the set: the day is filed under the place its lifts were shown in.
+    mutationFn: ({ exerciseName, setIndex, entry, requiredSets, place }) =>
+      upsertSet(date, exerciseName, setIndex, entry, requiredSets ?? null, place ?? null),
+    onMutate: async ({ exerciseName, setIndex, entry, requiredSets, place }) => {
       await queryClient.cancelQueries({ queryKey: ["daily-log", date] });
       const previous = queryClient.getQueryData<DailyLog>(["daily-log", date]);
       if (previous) {
@@ -263,7 +268,8 @@ export function useLogSet(date: string) {
         const sets = [...(logs[exerciseName] ?? [])];
         sets[setIndex] = entry;
         logs[exerciseName] = sets;
-        const anyDone = sets.some((s) => s && s.done);
+        // The same rule as the server: done when every prescribed set is done.
+        const anyDone = sets.filter((s) => s && s.done).length >= Math.max(1, requiredSets ?? 1);
         let completed = previous.completed_exercises;
         if (anyDone && !completed.includes(exerciseName)) completed = [...completed, exerciseName];
         else if (!anyDone && completed.includes(exerciseName)) completed = completed.filter((e) => e !== exerciseName);
@@ -271,6 +277,7 @@ export function useLogSet(date: string) {
           ...previous,
           exercise_logs: logs,
           completed_exercises: completed,
+          ...(place ? { place } : {}),
         });
       }
       return { previous };
@@ -281,7 +288,53 @@ export function useLogSet(date: string) {
     onSuccess: (data) => {
       queryClient.setQueryData(["daily-log", date], data);
       queryClient.invalidateQueries({ queryKey: ["exercise-history"] });
+      // A review on screen learns whether these sets still match it.
+      if (queryClient.getQueryData<ReviewView>(["session-review", date])?.review) queryClient.invalidateQueries({ queryKey: ["session-review", date] });
     },
+  });
+}
+
+/** How hard a set felt, saved in the same queue as the day's ticks so it lands after the tick it rates.
+ *  The server merges it only into a set still done, so a tick that failed is never ticked by its effort; on
+ *  failure the day is read again rather than restored from a snapshot that may hold that failed tick. */
+export function useRateSet(date: string) {
+  const queryClient = useQueryClient();
+  return useMutation<DailyLog, Error, { exerciseName: string; setIndex: number; rpe: number; onSaved?: () => void; onFailed?: () => void }>({
+    scope: { id: `logset-${date}` },
+    mutationKey: ["logset", date],
+    mutationFn: ({ exerciseName, setIndex, rpe }) => rateSet(date, exerciseName, setIndex, rpe),
+    onMutate: ({ exerciseName, setIndex, rpe }) => {
+      const log = queryClient.getQueryData<DailyLog>(["daily-log", date]);
+      const sets = log?.exercise_logs?.[exerciseName];
+      if (!log || !sets?.[setIndex]?.done) return;
+      queryClient.setQueryData<DailyLog>(["daily-log", date], { ...log, exercise_logs: { ...log.exercise_logs, [exerciseName]: sets.map((x, i) => (i === setIndex ? { ...x, rpe } : x)) } });
+    },
+    onSuccess: (data, v) => {
+      queryClient.setQueryData(["daily-log", date], data);
+      if (queryClient.getQueryData<ReviewView>(["session-review", date])?.review) queryClient.invalidateQueries({ queryKey: ["session-review", date] });
+      v.onSaved?.();
+    },
+    onError: (_e, v) => {
+      queryClient.invalidateQueries({ queryKey: ["daily-log", date] });
+      v.onFailed?.();
+    },
+  });
+}
+
+/** The coach's review of a training day (src/server/coach/review.ts): read here; the voice coach writes it.
+ *  While one is being written (on this phone or another), it is read again every few seconds. */
+export function useSessionReview(date: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["session-review", date],
+    queryFn: async (): Promise<ReviewView> => {
+      const r = await fetch(`/api/coach/review?date=${encodeURIComponent(date)}`, { headers: { "x-tz": Intl.DateTimeFormat().resolvedOptions().timeZone }, cache: "no-store" });
+      if (r.status === 401) window.location.assign("/pair");
+      if (!r.ok) throw new Error(`The review could not be read (${r.status}).`);
+      return (await r.json()) as ReviewView;
+    },
+    enabled,
+    staleTime: 60_000,
+    refetchInterval: (q) => (q.state.data?.pending ? 3000 : false),
   });
 }
 

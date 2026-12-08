@@ -9,6 +9,8 @@ import type { UpdateUserProfile } from "@/lib/types";
 import { getSprintProgress, defaultProteinFloor } from "@/lib/sprint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { DevicesCard } from "@/components/settings/devices-card";
+import { CoachCard } from "@/components/settings/coach-card";
 import {
   subscribeToPush,
   unsubscribeFromPush,
@@ -30,27 +32,33 @@ const ACTIVITY_LABELS: Record<string, string> = {
 function Toggle({
   checked,
   onChange,
+  label,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
+  label?: string;
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-label={label}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-200 ${
-        checked
-          ? "bg-[hsl(var(--primary))]"
-          : "bg-[rgba(0,0,0,0.1)]"
-      }`}
+      // 44px tap target; the visible track stays 28px tall, centred inside.
+      className="relative inline-flex h-11 w-12 shrink-0 cursor-pointer items-center justify-center"
     >
       <span
-        className={`pointer-events-none block h-5 w-5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
-          checked ? "translate-x-6" : "translate-x-1"
+        className={`relative flex h-7 w-12 items-center rounded-full transition-colors duration-200 ${
+          checked ? "bg-[hsl(var(--primary))]" : "bg-[rgba(0,0,0,0.1)]"
         }`}
-      />
+      >
+        <span
+          className={`pointer-events-none block h-5 w-5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+            checked ? "translate-x-6" : "translate-x-1"
+          }`}
+        />
+      </span>
     </button>
   );
 }
@@ -62,13 +70,14 @@ function FormRow({
   label: string;
   children: React.ReactNode;
 }) {
+  // A <label> wrapping a single control gives it a native accessible name.
   return (
-    <div className="flex items-center justify-between py-3 border-b border-[hsl(var(--border))] last:border-0">
+    <label className="flex items-center justify-between py-3 border-b border-[hsl(var(--border))] last:border-0">
       <span className="text-sm font-medium text-[hsl(var(--foreground))]">
         {label}
       </span>
       <div className="w-[140px] flex justify-end">{children}</div>
-    </div>
+    </label>
   );
 }
 
@@ -125,8 +134,14 @@ export default function SettingsPage() {
     },
   });
 
+  // The optional sprint fields can be cleared: null is sent for them, and saved.
+  const CLEARABLE = new Set(["sprint_start_date", "goal_weight_kg", "protein_floor_g"]);
   const handleSave = () => {
-    saveMutation.mutate(form);
+    // Never persist a blank required field (it would zero the maintenance inputs); a cleared optional one is kept as null.
+    const clean = Object.fromEntries(
+      Object.entries(form).filter(([k, v]) => v !== undefined && (v !== null || CLEARABLE.has(k)))
+    ) as UpdateUserProfile;
+    saveMutation.mutate(clean);
   };
 
   const updateField = <K extends keyof UpdateUserProfile>(
@@ -209,7 +224,7 @@ export default function SettingsPage() {
               type="number"
               value={form.weight_kg ?? ""}
               onChange={(e) =>
-                updateField("weight_kg", Number(e.target.value))
+                updateField("weight_kg", e.target.value === "" ? undefined : Number(e.target.value))
               }
               className="w-[100px] text-right"
             />
@@ -219,7 +234,7 @@ export default function SettingsPage() {
               type="number"
               value={form.height_cm ?? ""}
               onChange={(e) =>
-                updateField("height_cm", Number(e.target.value))
+                updateField("height_cm", e.target.value === "" ? undefined : Number(e.target.value))
               }
               className="w-[100px] text-right"
             />
@@ -229,7 +244,7 @@ export default function SettingsPage() {
               type="number"
               value={form.age ?? ""}
               onChange={(e) =>
-                updateField("age", Number(e.target.value))
+                updateField("age", e.target.value === "" ? undefined : Number(e.target.value))
               }
               className="w-[100px] text-right"
             />
@@ -321,7 +336,7 @@ export default function SettingsPage() {
               type="number"
               value={form.deficit_target ?? ""}
               onChange={(e) =>
-                updateField("deficit_target", Number(e.target.value))
+                updateField("deficit_target", e.target.value === "" ? undefined : Number(e.target.value))
               }
               className="w-[100px] text-right"
             />
@@ -356,6 +371,7 @@ export default function SettingsPage() {
           <FormRow label="Has Asthma">
             <Toggle
               checked={form.has_asthma ?? false}
+              label="Has asthma"
               onChange={(v) => updateField("has_asthma", v)}
             />
           </FormRow>
@@ -399,7 +415,7 @@ export default function SettingsPage() {
           )}
           {notifPermission === "granted" && notifEnabled && (
             <p className="text-xs text-[hsl(var(--chart-3))] mt-2 px-1">
-              You will receive reminders for weigh-ins, meals, water, and workouts.
+              The day&rsquo;s workout and weigh-in reminder arrives at 06:00, Lagos time. Meal, water and tonight check-in reminders come only while Siege is open.
             </p>
           )}
         </div>
@@ -413,6 +429,7 @@ export default function SettingsPage() {
         <div>
           <FormRow label="Enabled">
             <Toggle
+              label="Enable tonight check-in"
               checked={form.tonight_lock_enabled ?? true}
               onChange={(v) => updateField("tonight_lock_enabled", v)}
             />
@@ -445,6 +462,12 @@ export default function SettingsPage() {
           Saved successfully
         </p>
       )}
+
+      {/* ---------- Coach ---------- */}
+      <CoachCard />
+
+      {/* ---------- Devices (signed in) ---------- */}
+      <DevicesCard />
 
       {saveMutation.isError && (
         <p className="text-center text-sm text-[hsl(var(--destructive))]">

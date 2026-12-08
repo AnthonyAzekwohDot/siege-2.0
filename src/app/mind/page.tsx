@@ -2,7 +2,8 @@
 
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { format } from "date-fns";
+import { format, parseISO } from "date-fns";
+import { useToday } from "@/hooks/use-date";
 
 import * as queries from "@/lib/queries";
 import {
@@ -99,7 +100,7 @@ function StarRating({ value, onChange }: { value: number; onChange: (v: number) 
   return (
     <div className="flex gap-1">
       {[1, 2, 3, 4, 5].map((star) => (
-        <button key={star} onClick={() => onChange(star)} className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center">
+        <button key={star} onClick={() => onChange(star)} aria-label={`${star} star${star>1?"s":""}`} aria-pressed={star <= value} className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center">
           <Star className={`w-6 h-6 transition-colors ${star <= value ? "fill-[hsl(var(--chart-4))] text-[hsl(var(--chart-4))]" : "text-[hsl(var(--muted-foreground))]"}`} />
         </button>
       ))}
@@ -130,7 +131,8 @@ function FundamentalChips({
               if (isSelected) onChange(selected.filter((x) => x !== f));
               else onChange([...selected, f]);
             }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+            aria-pressed={isSelected}
+            className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
               isSelected
                 ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
                 : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
@@ -198,7 +200,7 @@ function computeCoverage(
     count: counts[f],
     intensity: counts[f] / maxCount,
     daysSince: lastPracticed[f]
-      ? Math.floor((Date.now() - new Date(lastPracticed[f] + "T12:00:00").getTime()) / 86400000)
+      ? Math.max(0, Math.floor((Date.now() - new Date(lastPracticed[f] + "T12:00:00").getTime()) / 86400000))
       : 999,
   }));
 }
@@ -208,7 +210,7 @@ function CoverageRow({ item, colorVar, onTap }: { item: CoverageItem; colorVar: 
     <button
       type="button"
       onClick={onTap}
-      className="flex items-center gap-2 py-1.5 w-full text-left touch-manipulation active:bg-[hsl(var(--muted))/0.5] rounded transition-colors"
+      className="flex min-h-[44px] items-center gap-2 py-1.5 w-full text-left touch-manipulation active:bg-[hsl(var(--muted))/0.5] rounded transition-colors"
     >
       <div className="w-3 h-3 rounded-sm shrink-0" style={{ backgroundColor: item.count > 0 ? `hsl(var(--${colorVar}) / ${0.2 + item.intensity * 0.8})` : "hsl(var(--muted))" }} />
       <span className="text-xs text-[hsl(var(--foreground))] flex-1">{item.label}</span>
@@ -279,14 +281,14 @@ function QuickFundamentalLog({
   const [note, setNote] = useState("");
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true">
       <div className="w-full max-w-2xl bg-[hsl(var(--card))] rounded-2xl p-5 space-y-4 max-h-[80dvh] overflow-y-auto">
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-lg font-bold text-[hsl(var(--foreground))]">{FUNDAMENTAL_LABELS[fundamental]}</h3>
             <p className="text-xs text-[hsl(var(--muted-foreground))] capitalize">{category} practice</p>
           </div>
-          <button onClick={onClose} className="text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]">
+          <button onClick={onClose} aria-label="Close" className="flex h-11 w-11 items-center justify-center text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]">
             <XCircle className="w-5 h-5" />
           </button>
         </div>
@@ -298,7 +300,8 @@ function QuickFundamentalLog({
               <button
                 key={m}
                 onClick={() => setMinutes(m)}
-                className={`flex-1 py-2 rounded-lg text-sm font-medium transition-colors ${
+                aria-pressed={minutes === m}
+                className={`flex-1 min-h-[44px] py-2 rounded-lg text-sm font-medium transition-colors ${
                   minutes === m
                     ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
                     : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
@@ -319,6 +322,7 @@ function QuickFundamentalLog({
           <p className="text-xs font-semibold uppercase text-[hsl(var(--muted-foreground))] mb-2">Note (optional)</p>
           <textarea
             value={note}
+            aria-label="Session note"
             onChange={(e) => setNote(e.target.value)}
             rows={2}
             placeholder="What did you drill?"
@@ -389,7 +393,8 @@ function StretchSelector({ value, onChange }: { value: StretchLevel; onChange: (
         <button
           key={opt.value}
           onClick={() => onChange(opt.value)}
-          className={`w-full text-left px-3 py-2 rounded-lg text-sm transition-colors ${
+          aria-pressed={value === opt.value}
+          className={`w-full min-h-[44px] text-left px-3 py-2 rounded-lg text-sm transition-colors ${
             value === opt.value
               ? opt.value === "breakthrough"
                 ? "bg-[hsl(var(--chart-3))] text-white"
@@ -400,7 +405,7 @@ function StretchSelector({ value, onChange }: { value: StretchLevel; onChange: (
           }`}
         >
           <span className="font-medium">{opt.label}</span>
-          <span className="text-[10px] ml-2 opacity-80">{opt.description}</span>
+          <span className={`text-[11px] ml-2 ${value === opt.value ? "opacity-90" : "text-[hsl(var(--muted-foreground))]"}`}>{opt.description}</span>
         </button>
       ))}
     </div>
@@ -412,11 +417,13 @@ function StretchSelector({ value, onChange }: { value: StretchLevel; onChange: (
 function CompletionDialog({
   block,
   existingEntry,
+  timedMinutes,
   onSubmit,
   onClose,
 }: {
   block: MindBlock;
   existingEntry?: MindLogEntry;
+  timedMinutes?: number;
   onSubmit: (data: {
     status: BlockStatus;
     actualMinutes: number;
@@ -430,7 +437,11 @@ function CompletionDialog({
   onClose: () => void;
 }) {
   const [status, setStatus] = useState<BlockStatus>(existingEntry?.status ?? "done");
-  const [actualMinutes, setActualMinutes] = useState(existingEntry?.actualMinutes ?? block.plannedMinutes);
+  // Prefer the actual time the timer ran; fall back to an existing entry, then
+  // the planned minutes.
+  const [actualMinutes, setActualMinutes] = useState(
+    existingEntry?.actualMinutes ?? (timedMinutes && timedMinutes > 0 ? timedMinutes : block.plannedMinutes),
+  );
   const [rating, setRating] = useState(existingEntry?.rating ?? 3);
   const [note, setNote] = useState(existingEntry?.note ?? "");
   const [fundamentals, setFundamentals] = useState<Fundamental[]>(existingEntry?.fundamentals ?? []);
@@ -457,11 +468,11 @@ function CompletionDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40">
+    <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40" role="dialog" aria-modal="true">
       <div className="w-full max-w-2xl bg-[hsl(var(--card))] rounded-t-2xl p-5 space-y-4 max-h-[85dvh] overflow-y-auto">
         <div className="flex items-center justify-between">
           <h3 className="text-lg font-bold text-[hsl(var(--foreground))]">{block.title}</h3>
-          <button onClick={onClose} className="text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]">
+          <button onClick={onClose} aria-label="Close" className="flex h-11 w-11 items-center justify-center text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]">
             <XCircle className="w-5 h-5" />
           </button>
         </div>
@@ -476,7 +487,8 @@ function CompletionDialog({
                 <button
                   key={opt.value}
                   onClick={() => setStatus(opt.value)}
-                  className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium transition-colors ${
+                  aria-pressed={status === opt.value}
+                  className={`flex-1 flex min-h-[44px] items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium transition-colors ${
                     status === opt.value
                       ? "bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))]"
                       : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
@@ -516,6 +528,7 @@ function CompletionDialog({
             </p>
             <input
               type="text"
+              aria-label="Master reference"
               value={masterReference}
               onChange={(e) => setMasterReference(e.target.value)}
               placeholder="e.g. Caravaggio, Kehinde Wiley, Sam Spratt..."
@@ -529,6 +542,7 @@ function CompletionDialog({
           <p className="text-xs font-semibold uppercase text-[hsl(var(--muted-foreground))] mb-2">Actual Minutes</p>
           <input
             type="number"
+            aria-label="Actual minutes"
             value={actualMinutes}
             onChange={(e) => setActualMinutes(Number(e.target.value))}
             min={0}
@@ -548,6 +562,7 @@ function CompletionDialog({
           <p className="text-xs font-semibold uppercase text-[hsl(var(--muted-foreground))] mb-2">Notes</p>
           <textarea
             value={note}
+            aria-label="Session note"
             onChange={(e) => setNote(e.target.value)}
             rows={2}
             placeholder="What did you learn? What's still weak?"
@@ -563,7 +578,7 @@ function CompletionDialog({
           <div className="flex items-center gap-3">
             {artefactUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={artefactUrl} alt="artefact" className="w-16 h-16 rounded-lg object-cover" />
+              <img src={artefactUrl} alt="Your session artefact" className="w-16 h-16 rounded-lg object-cover" />
             ) : (
               <div className="w-16 h-16 rounded-lg bg-[hsl(var(--muted))] flex items-center justify-center text-[hsl(var(--muted-foreground))]">
                 {uploading ? <Loader2 className="w-5 h-5 animate-spin" /> : <Camera className="w-5 h-5" />}
@@ -574,12 +589,13 @@ function CompletionDialog({
               <input
                 type="file"
                 accept="image/*"
+                aria-label="Upload artefact photo"
                 className="hidden"
                 onChange={(e) => handleArtefact(e.target.files?.[0])}
               />
             </label>
           </div>
-          {uploadErr && <p className="text-[11px] text-[hsl(var(--destructive))] mt-1.5">{uploadErr}</p>}
+          {uploadErr && <p role="alert" className="text-[11px] text-[hsl(var(--destructive))] mt-1.5">{uploadErr}</p>}
         </div>
 
         {/* Submit */}
@@ -601,7 +617,9 @@ function CompletionDialog({
 export default function MindPage() {
   const queryClient = useQueryClient();
   const [mounted, setMounted] = useState(false);
-  const [today] = useState(() => new Date());
+  // The live date: a page left open past midnight logs to the new day (16 Nov 2026).
+  const todayKey = useToday();
+  const today = useMemo(() => parseISO(todayKey), [todayKey]);
   const dateKey = format(today, "yyyy-MM-dd");
   const dayOfWeek = format(today, "EEEE").toLowerCase() as DayOfWeek;
 
@@ -773,7 +791,9 @@ export default function MindPage() {
   // ---------- Quick fundamental log handler ----------
   const handleQuickFundamentalLog = useCallback(
     (fundamental: Fundamental, category: MindCategory, data: { minutes: number; stretchLevel: StretchLevel; note: string }) => {
-      const blockId = `quick-${fundamental}-${dateKey}`;
+      // Unique per submission — logging the same fundamental twice in a day must
+      // create a distinct entry, not collide with (and update) the earlier one.
+      const blockId = `quick-${fundamental}-${dateKey}-${crypto.randomUUID().slice(0, 8)}`;
       const blockTitle = `${FUNDAMENTAL_LABELS[fundamental]} Practice`;
 
       addEntryMutation.mutate(
@@ -879,7 +899,7 @@ export default function MindPage() {
             <p className="text-xs text-[hsl(var(--muted-foreground))]">3 blocks for tough days</p>
           </div>
         </div>
-        <button onClick={() => toggleMinWinMutation.mutate()} className="p-1">
+        <button onClick={() => toggleMinWinMutation.mutate()} role="switch" aria-checked={mindLog.minimum_win_mode} aria-label="Minimum win mode" className="flex h-11 w-11 items-center justify-center">
           {mindLog.minimum_win_mode ? (
             <ToggleRight className="w-8 h-8 text-[hsl(var(--primary))]" />
           ) : (
@@ -903,7 +923,7 @@ export default function MindPage() {
             </div>
             <div className="flex items-center gap-3">
               <TimerDisplay startedAt={mindLog.timer_started_at} />
-              <button onClick={handleStopTimer} className="p-2 rounded-lg bg-[hsl(var(--destructive))] text-white hover:opacity-90 transition-colors">
+              <button onClick={handleStopTimer} aria-label="Stop timer" className="flex h-11 w-11 items-center justify-center rounded-lg bg-[hsl(var(--destructive))] text-white hover:opacity-90 transition-colors">
                 <Square className="w-4 h-4" />
               </button>
             </div>
@@ -936,8 +956,8 @@ export default function MindPage() {
                       {block.title}
                     </p>
                     <span
-                      className="text-[10px] px-2 py-0.5 rounded-full font-medium"
-                      style={{ backgroundColor: `${getCategoryColor(block.category)}20`, color: getCategoryColor(block.category) }}
+                      className="text-[10px] px-2 py-0.5 rounded-full font-semibold text-[hsl(var(--foreground))]"
+                      style={{ backgroundColor: `${getCategoryColor(block.category)}26` }}
                     >
                       {block.category}
                     </span>
@@ -997,6 +1017,7 @@ export default function MindPage() {
                     <button
                       type="button"
                       onClick={(e) => { e.stopPropagation(); handleStartTimer(block); }}
+                      aria-label={`Start ${block.title}`}
                       disabled={!!mindLog.active_block_id && mindLog.active_block_id !== block.id}
                       className="w-[48px] h-[48px] flex items-center justify-center rounded-lg bg-[hsl(var(--primary))] text-white hover:opacity-90 transition-colors disabled:opacity-40 cursor-pointer touch-manipulation"
                     >
@@ -1007,6 +1028,7 @@ export default function MindPage() {
                     <button
                       type="button"
                       onClick={(e) => { e.stopPropagation(); handleStopTimer(); }}
+                      aria-label="Stop timer"
                       className="w-[48px] h-[48px] flex items-center justify-center rounded-lg bg-[hsl(var(--destructive))] text-white hover:opacity-90 transition-colors cursor-pointer touch-manipulation"
                     >
                       <Square className="w-5 h-5" />
@@ -1015,6 +1037,7 @@ export default function MindPage() {
                   <button
                     type="button"
                     onClick={(e) => { e.stopPropagation(); setCompletingBlock(block); }}
+                    aria-label={`Complete ${block.title}`}
                     className={`w-[48px] h-[48px] flex items-center justify-center rounded-lg transition-colors cursor-pointer touch-manipulation ${
                       isCompleted
                         ? "bg-[hsl(var(--chart-3))/0.15] text-[hsl(var(--chart-3))]"
@@ -1053,6 +1076,11 @@ export default function MindPage() {
         <CompletionDialog
           block={completingBlock}
           existingEntry={getEntryForBlock(completingBlock.id)}
+          timedMinutes={
+            mindLog.active_block_id === completingBlock.id && mindLog.timer_started_at
+              ? Math.max(1, Math.round((Date.now() - new Date(mindLog.timer_started_at).getTime()) / 60000))
+              : undefined
+          }
           onSubmit={(data) => handleCompletion(completingBlock, data)}
           onClose={() => setCompletingBlock(null)}
         />

@@ -12,3 +12,4 @@ next-env.d.ts
 # local scratch
 _*.log
 .env.local
+.env*

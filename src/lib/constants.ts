@@ -6,12 +6,16 @@ import type {
   MindCategory,
   MindKPIConfig,
   PhaseInfo,
+  Place,
+  DayOfWeek,
+  Exercise,
   TrainingPhase,
   SafeMeal,
   WalkPreset,
 } from "@/lib/types";
 
-// ============ WORKOUT SCHEDULE (4-day Upper/Lower, home 15kg + gym) ============
+// ============ WORKOUT SCHEDULE: THE HOME PLAN (4-day Upper/Lower, dumbbells) ============
+// The gym plan (GYM_SCHEDULE, below) is the same week with other lifts. Read a day's plan with planFor.
 // Legs are a named half of the week, push/pull is balanced posterior-favoured,
 // and hard pressing is one quality day. Daily movement is the WALK, not push-ups.
 // Each loaded lift carries a repRange for double progression; homeAlt explains
@@ -20,7 +24,7 @@ import type {
 export const WORKOUT_SCHEDULE: DaySchedule[] = [
   {
     day: "monday",
-    focus: "Lower A — Quads + Hams",
+    focus: "Lower A · Quads + Hams",
     purpose: "The leg day that was missing. Knee-dominant lead.",
     morningWalk: true,
     eveningWalk: true,
@@ -55,7 +59,7 @@ export const WORKOUT_SCHEDULE: DaySchedule[] = [
   },
   {
     day: "tuesday",
-    focus: "Upper A — Pull Lead",
+    focus: "Upper A · Pull Lead",
     purpose: "Pull-led to undo the front-dominant posture.",
     morningWalk: true,
     eveningWalk: true,
@@ -96,7 +100,7 @@ export const WORKOUT_SCHEDULE: DaySchedule[] = [
   },
   {
     day: "wednesday",
-    focus: "Walk Only — Recovery",
+    focus: "Walk Only · Recovery",
     purpose: "True rest. Steady-state walk, inhaler nearby.",
     morningWalk: true,
     eveningWalk: true,
@@ -106,7 +110,7 @@ export const WORKOUT_SCHEDULE: DaySchedule[] = [
   },
   {
     day: "thursday",
-    focus: "Lower B — Hips + Unilateral",
+    focus: "Lower B · Hips + Unilateral",
     purpose: "Single-leg strength and posterior chain.",
     morningWalk: true,
     eveningWalk: true,
@@ -146,7 +150,7 @@ export const WORKOUT_SCHEDULE: DaySchedule[] = [
   },
   {
     day: "friday",
-    focus: "Upper B — Press Day",
+    focus: "Upper B · Press Day",
     purpose: "The one hard pressing day. Pull stays in to hold the ratio.",
     morningWalk: true,
     eveningWalk: true,
@@ -169,7 +173,7 @@ export const WORKOUT_SCHEDULE: DaySchedule[] = [
         homeAlt: "Both 15kg, slow tempo, or single-arm for more load.",
         caloriesPerSet: 10 },
       { name: "Incline Press / Push-up AMRAP", sets: 2, reps: "max", completed: false, isBodyweight: true,
-        instructions: "Feet-elevated push-ups (or incline DB press), last 2 sets to near failure. LOG THE REP COUNT each set — this is a rep PR you chase.",
+        instructions: "Feet-elevated push-ups (or incline DB press), last 2 sets to near failure. LOG THE REP COUNT each set. This is a rep PR you chase.",
         muscleGroups: ["upper chest", "shoulders", "triceps"],
         caloriesPerSet: 14 },
       { name: "DB Lateral Raise", sets: 3, reps: "12-20", repRange: [12, 20], completed: false,
@@ -191,7 +195,7 @@ export const WORKOUT_SCHEDULE: DaySchedule[] = [
   },
   {
     day: "saturday",
-    focus: "Optional — Pump / Rep-PR",
+    focus: "Optional · Pump / Rep-PR",
     purpose: "Skip freely if recovery is poor. Zero penalty.",
     morningWalk: true,
     eveningWalk: true,
@@ -230,6 +234,177 @@ export const WORKOUT_SCHEDULE: DaySchedule[] = [
   },
 ];
 
+// ============ THE GYM PLAN ============
+// The same week as WORKOUT_SCHEDULE (same days, focus, rest days, set counts per slot, deload rule), with
+// each slot filled from a commercial gym: a rack and barbell, cable stations, plate and stack machines,
+// and a full dumbbell rack. Logs, records and charts are keyed by lift name, so a lift that is the same
+// at home keeps its home name and its history, and a different lift has its own name and its own history.
+// startLoad is only where a first-ever set opens (a guess at a sensible first working weight, never a target).
+// What his gym actually has is not known to the app: every lift here is data, and a swap is an edit here
+// plus its entry in src/lib/exercise-guide.ts.
+
+const homeLift = (day: DayOfWeek, name: string, gymNote?: string): Exercise => {
+  const e = WORKOUT_SCHEDULE.find((d) => d.day === day)?.exercises.find((x) => x.name === name);
+  if (!e) throw new Error(`No ${name} on ${day} in the home plan.`);
+  const { homeAlt: _homeAlt, ...rest } = e;
+  return gymNote ? { ...rest, gymNote } : rest;
+};
+
+const BAR = "Log the total on the bar, the bar included (an Olympic bar is 20 kg).";
+const STACK = "Log the stack as the machine shows it.";
+const RACK = "Dumbbells from the rack, logged the way you log them at home. The same lift as at home, so its history carries over.";
+
+const GYM_LIFTS: Partial<Record<DayOfWeek, Exercise[]>> = {
+  monday: [
+    { name: "Back Squat", startLoad: 40, sets: 4, reps: "6-10", repRange: [6, 10], completed: false,
+      instructions: "Bar across the upper back, feet about shoulder width. Sit down between your hips to at least parallel, knees tracking over the toes, chest tall. Drive up through mid-foot.",
+      muscleGroups: ["quads", "glutes"],
+      gymNote: `${BAR} Set the safety arms just below the bottom of your squat. Rack taken: leg press first, or a heavy goblet squat.`,
+      caloriesPerSet: 14 },
+    { name: "Leg Press", startLoad: 60, sets: 3, reps: "10-12", repRange: [10, 12], completed: false,
+      instructions: "Feet shoulder width, middle of the plate. Lower until the knees pass 90 degrees with the lower back still flat on the pad, then press without snapping the knees straight.",
+      muscleGroups: ["quads", "glutes"],
+      gymNote: "Log the plates you loaded, not the sled. On a stack machine, log the stack.",
+      caloriesPerSet: 12 },
+    { name: "Barbell Romanian Deadlift", startLoad: 40, sets: 4, reps: "8-12", repRange: [8, 12], completed: false,
+      instructions: "Soft knees, push the hips back, the bar slides down the thighs to just below the knee. Feel the hamstring stretch, squeeze the glutes to stand. Flat back throughout.",
+      muscleGroups: ["hamstrings", "glutes"],
+      gymNote: `${BAR} Straps are fine once grip is what gives out first.`,
+      caloriesPerSet: 13 },
+    { name: "Machine Calf Raise", startLoad: 40, sets: 4, reps: "12-20", repRange: [12, 20], completed: false,
+      instructions: "Up onto the toes, full stretch at the bottom, pause and squeeze at the top. Control, no bouncing.",
+      muscleGroups: ["calves"],
+      gymNote: "The standing machine, or toes on the bottom edge of the leg press plate. Log the stack or the plates as shown.",
+      caloriesPerSet: 6 },
+    homeLift("monday", "Dead Bug"),
+  ],
+  tuesday: [
+    { name: "Lat Pulldown", startLoad: 40, sets: 4, reps: "8-12", repRange: [8, 12], completed: false,
+      instructions: "Grip just outside shoulder width, chest up. Pull the bar to the top of the chest, elbows driving down to the ribs, then control it back to a full stretch. No leaning back to heave it.",
+      muscleGroups: ["lats", "biceps"],
+      gymNote: `${STACK} The pull the home plan cannot give you: there is nothing to hang from at home.`,
+      caloriesPerSet: 12 },
+    { name: "Seated Cable Row", startLoad: 35, sets: 3, reps: "10-15", repRange: [10, 15], completed: false,
+      instructions: "Sit tall, knees slightly bent. Pull the handle to the lower ribs, squeeze the shoulder blades together, then let the arms reach forward without rounding the lower back.",
+      muscleGroups: ["mid-back", "lats", "rear delts"],
+      gymNote: `${STACK} A chest-supported row machine fills the same slot.`,
+      caloriesPerSet: 10 },
+    homeLift("tuesday", "DB Overhead Press", RACK),
+    { name: "Cable Face Pull", startLoad: 15, sets: 3, reps: "12-20", repRange: [12, 20], completed: false,
+      instructions: "Rope at face height. Pull towards the eyes with the elbows high and wide, hands finishing beside the ears. Light and strict.",
+      muscleGroups: ["rear delts", "rhomboids"],
+      gymNote: STACK,
+      caloriesPerSet: 6 },
+    { name: "Cable Lateral Raise", startLoad: 5, sets: 3, reps: "12-20/side", repRange: [12, 20], completed: false,
+      instructions: "Low pulley, handle in the far hand, the cable crossing in front of you. Raise to shoulder height leading with the elbow, pause, lower slowly.",
+      muscleGroups: ["lateral delts"],
+      gymNote: `One arm at a time. ${STACK} These stacks jump in big steps, so add reps before load.`,
+      caloriesPerSet: 6 },
+    { name: "Cable Curl", startLoad: 15, sets: 3, reps: "8-12", repRange: [8, 12], completed: false,
+      instructions: "Bar or EZ handle on the low pulley. Elbows pinned to the sides, curl without swinging, squeeze, lower under control.",
+      muscleGroups: ["biceps", "forearms"],
+      gymNote: STACK,
+      caloriesPerSet: 7 },
+  ],
+  thursday: [
+    { name: "Barbell Hip Thrust", startLoad: 40, sets: 4, reps: "8-12", repRange: [8, 12], completed: false,
+      instructions: "Upper back on a bench, the bar padded across the hips, feet flat so the shins are vertical at the top. Drive the hips up to a straight line from shoulders to knees, pause, lower under control. Chin tucked, ribs down.",
+      muscleGroups: ["glutes", "hamstrings"],
+      gymNote: `${BAR} A hip thrust machine fills the same slot.`,
+      caloriesPerSet: 12 },
+    homeLift("thursday", "DB Bulgarian Split Squat", RACK),
+    { name: "Seated Leg Curl", startLoad: 30, sets: 3, reps: "10-15", repRange: [10, 15], completed: false,
+      instructions: "Pad just above the heels, thighs pinned under the top pad. Curl all the way under, pause, then take three seconds back to a full stretch.",
+      muscleGroups: ["hamstrings"],
+      gymNote: `${STACK} A lying leg curl fills the same slot.`,
+      caloriesPerSet: 8 },
+    { name: "Leg Extension", startLoad: 30, sets: 3, reps: "12-20", repRange: [12, 20], completed: false,
+      instructions: "Pad on the lower shin. Extend to straight, squeeze the quads for a beat, lower slowly. No kicking it up.",
+      muscleGroups: ["quads"],
+      gymNote: STACK,
+      caloriesPerSet: 8 },
+    { name: "Machine Seated Calf Raise", startLoad: 20, sets: 4, reps: "15-25", repRange: [15, 25], completed: false,
+      instructions: "Pad on the knees, raise the heels, full stretch and squeeze. Slow.",
+      muscleGroups: ["calves", "soleus"],
+      gymNote: "Log the plates as loaded.",
+      caloriesPerSet: 5 },
+    homeLift("thursday", "Hollow Body Hold"),
+  ],
+  friday: [
+    { name: "Barbell Bench Press", startLoad: 40, sets: 4, reps: "6-10", repRange: [6, 10], completed: false,
+      instructions: "Eyes under the bar, shoulder blades pulled back and down, feet planted. Lower to the mid-chest with the elbows about 45 degrees from the ribs, then press back up over the shoulders.",
+      muscleGroups: ["chest", "triceps", "shoulders"],
+      gymNote: `${BAR} Set the safety arms, or ask for a spot on the last set.`,
+      caloriesPerSet: 13 },
+    { name: "Seated Cable Row", startLoad: 35, sets: 4, reps: "10-12", repRange: [10, 12], completed: false,
+      instructions: "Pull to the lower ribs, squeeze the shoulder blades, control it forward. Keeps total pulling ahead of pressing across the week.",
+      muscleGroups: ["mid-back", "lats", "rear delts"],
+      gymNote: `${STACK} A chest-supported row machine fills the same slot.`,
+      caloriesPerSet: 10 },
+    { name: "Machine Shoulder Press", startLoad: 20, sets: 3, reps: "8-12", repRange: [8, 12], completed: false,
+      instructions: "Seat set so the handles start at shoulder height. Press to lockout without shrugging, ribs down, control the descent.",
+      muscleGroups: ["shoulders", "triceps"],
+      gymNote: "Log the stack or the plates as shown.",
+      caloriesPerSet: 10 },
+    { name: "Incline DB Press", startLoad: 15, sets: 3, reps: "8-12", repRange: [8, 12], completed: false,
+      instructions: "Bench at about 30 degrees. Lower the dumbbells to the upper chest with the elbows under the wrists, press up and slightly together.",
+      muscleGroups: ["upper chest", "shoulders", "triceps"],
+      gymNote: "Dumbbells from the rack, logged the way you log them at home. At home this slot is push-ups to failure; here it is loaded.",
+      caloriesPerSet: 10 },
+    { name: "Cable Lateral Raise", startLoad: 5, sets: 3, reps: "12-20/side", repRange: [12, 20], completed: false,
+      instructions: "Strict, lead with the elbow, pause at shoulder height, lower slowly.",
+      muscleGroups: ["lateral delts"],
+      gymNote: `One arm at a time. ${STACK} These stacks jump in big steps, so add reps before load.`,
+      caloriesPerSet: 6 },
+    { name: "Cable Curl", startLoad: 15, sets: 3, reps: "8-12", repRange: [8, 12], completed: false,
+      instructions: "No swing, full range, squeeze at the top, slow on the way down.",
+      muscleGroups: ["biceps"],
+      gymNote: STACK,
+      caloriesPerSet: 7 },
+    { name: "Triceps Pushdown", startLoad: 20, sets: 3, reps: "10-15", repRange: [10, 15], completed: false,
+      instructions: "Rope or bar on the high pulley. Elbows pinned to the ribs, press down to lockout, control the return to just above 90 degrees.",
+      muscleGroups: ["triceps"],
+      gymNote: STACK,
+      caloriesPerSet: 8 },
+  ],
+  saturday: [
+    homeLift("saturday", "Push-up AMRAP"),
+    { name: "Cable Lateral Raise", startLoad: 5, sets: 3, reps: "15-25/side", repRange: [15, 25], completed: false,
+      instructions: "Light, high rep. Chase the burn.",
+      muscleGroups: ["lateral delts"],
+      gymNote: `One arm at a time. ${STACK}`,
+      caloriesPerSet: 6 },
+    { name: "Cable Curl", startLoad: 15, sets: 3, reps: "12-20", repRange: [12, 20], completed: false,
+      instructions: "High-rep pump. Strict, no swing.",
+      muscleGroups: ["biceps"],
+      gymNote: STACK,
+      caloriesPerSet: 6 },
+    homeLift("saturday", "Light Core"),
+  ],
+};
+
+export const GYM_SCHEDULE: DaySchedule[] = WORKOUT_SCHEDULE.map((d) => (GYM_LIFTS[d.day] ? { ...d, exercises: GYM_LIFTS[d.day]! } : d));
+
+/** A day's place: its own if it has one, else the place last chosen, else home. */
+export function resolvePlace(dayPlace: string | null | undefined, lastPlace: string | null | undefined): Place {
+  const p = dayPlace ?? lastPlace;
+  return p === "gym" ? "gym" : "home";
+}
+
+export const scheduleFor = (place: Place): DaySchedule[] => (place === "gym" ? GYM_SCHEDULE : WORKOUT_SCHEDULE);
+
+/** One weekday of one plan. Every reader of the programme goes through here or scheduleFor. */
+export const planFor = (place: Place, day: string): DaySchedule | undefined => scheduleFor(place).find((d) => d.day === day);
+
+/** Every lift of both plans, each name once (a name shared by both plans is the same lift). */
+export const ALL_LIFTS: Exercise[] = [...new Map([...WORKOUT_SCHEDULE, ...GYM_SCHEDULE].flatMap((d) => d.exercises).map((e) => [e.name, e])).values()];
+
+/** The lifts whose record is reps, not load, in either plan. */
+export const BODYWEIGHT_LIFTS: Set<string> = new Set(ALL_LIFTS.filter((e) => e.isBodyweight).map((e) => e.name));
+
+/** Whether a weekday's programme has this lift, in either plan. */
+export const dayHasLift = (day: string, name: string): boolean => [WORKOUT_SCHEDULE, GYM_SCHEDULE].some((s) => s.find((d) => d.day === day)?.exercises.some((e) => e.name === name));
+
 // ============ 90-DAY PERIODISATION ============
 // 13 weeks: Base (1-4) -> Build (5-8) -> Deload (9) -> Peak (10-12) -> Deload/Test (13).
 // Deload weeks auto-halve working sets. Anchored to the sprint start date.
@@ -240,8 +415,13 @@ export function getTrainingPhase(
   startDate: string | null | undefined,
   today: string
 ): PhaseInfo {
+  // Before the sprint, training runs as Base week 1 (full sets, no deload), but it is not called Week 1.
   if (!startDate) {
-    return { week: 1, day: 1, phase: "base", label: "Base · Week 1", setMultiplier: 1, isDeload: false };
+    return { week: 1, day: 1, phase: "base", label: "Sprint not started", setMultiplier: 1, isDeload: false };
+  }
+  const until = differenceInCalendarDays(parseISO(startDate), parseISO(today));
+  if (until > 0) {
+    return { week: 1, day: 1, phase: "base", label: `Sprint starts in ${until} day${until === 1 ? "" : "s"}`, setMultiplier: 1, isDeload: false };
   }
 
   const dayIndex = Math.max(0, differenceInCalendarDays(parseISO(today), parseISO(startDate)));

@@ -1,43 +1,32 @@
 import { NextRequest, NextResponse } from "next/server";
 import webPush from "web-push";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { db } from "@/server/db";
+import { planFor } from "@/lib/constants";
 
 const VAPID_PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY!;
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY!;
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 const CRON_SECRET = process.env.CRON_SECRET!;
 
-// Lazy singletons: creating the Supabase client or setting VAPID details at
-// module scope makes the build's page-data collection hard-depend on env. Defer
-// both until the handler actually runs.
-let _supabase: SupabaseClient | null = null;
-function getSupabase() {
-  if (!_supabase) _supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-  return _supabase;
-}
+// The database is reached lazily through the server data layer (src/server/db.ts); VAPID details
+// are set on first use, so the build's page-data collection does not depend on env.
+const getSupabase = () => db;
 
 let vapidReady = false;
 function ensureVapid() {
   if (vapidReady) return;
-  try {
-    webPush.setVapidDetails("mailto:anthonyazekwoh@gmail.com", VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
-  } catch {
-    /* already initialised (concurrent call) */
+  if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY) {
+    throw new Error("VAPID keys are not configured");
   }
+  // setVapidDetails is idempotent; let a genuine bad-key error propagate rather
+  // than mark ready and fail every later send silently.
+  // The sender identifies as the site, never a personal email address.
+  webPush.setVapidDetails("https://siege-20.vercel.app", VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
   vapidReady = true;
 }
 
-// Workout schedule focus by day (0=Sunday, 1=Monday, ... 6=Saturday)
-const WORKOUT_FOCUS: Record<number, string> = {
-  0: "Rest Walk",
-  1: "Chest + Front Delts + Core",
-  2: "Walk Only (Active Recovery)",
-  3: "Shoulders + Upper Chest + Obliques",
-  4: "Walk Only (Metabolic Day)",
-  5: "Back + Chest Density + Core",
-  6: "Optional Light Sculpting or Walk Only",
-};
+// The day's workout comes from the programme itself (planFor), the one the Workout page
+// shows. A separate copy here had drifted to an older programme (16 Nov 2026).
+const DAY_NAMES = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const;
 
 async function sendToAllSubscriptions(payload: string): Promise<number> {
   ensureVapid();
@@ -51,7 +40,7 @@ async function sendToAllSubscriptions(payload: string): Promise<number> {
   let sent = 0;
 
   await Promise.allSettled(
-    subscriptions.map(async (sub) => {
+    subscriptions.map(async (sub: { endpoint: string; keys_p256dh: string; keys_auth: string }) => {
       try {
         await webPush.sendNotification(
           {
@@ -92,8 +81,10 @@ export async function GET(request: NextRequest) {
     new Date().toLocaleString("en-US", { timeZone: "Africa/Lagos" })
   );
   const dayOfWeek = now.getDay();
-  const focus = WORKOUT_FOCUS[dayOfWeek] || "Training Day";
-  const isRestDay = [0, 2, 4].includes(dayOfWeek);
+  // Only the day's focus and whether it is a rest day are used, and both plans share them.
+  const plan = planFor("home", DAY_NAMES[dayOfWeek]);
+  const focus = plan?.focus ?? "Training Day";
+  const isRestDay = plan?.isRestDay ?? false;
 
   // Daily cron sends morning notifications (workout + weigh-in)
   // Intra-day reminders (meals, water, tonight lock) are handled client-side

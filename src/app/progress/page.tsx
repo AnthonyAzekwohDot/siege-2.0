@@ -6,7 +6,7 @@ import { format, startOfMonth, endOfMonth, eachDayOfInterval, getDay, subDays } 
 
 import * as queries from "@/lib/queries";
 import type { DailyLog } from "@/lib/types";
-import { WORKOUT_SCHEDULE, getTrainingPhase } from "@/lib/constants";
+import { BODYWEIGHT_LIFTS, getTrainingPhase } from "@/lib/constants";
 import { getSprintProgress, projectFatLoss } from "@/lib/sprint";
 import { computeWeeklyVerdict } from "@/lib/adherence";
 import { recentPRs, byExerciseFromLogs } from "@/lib/overload";
@@ -270,6 +270,8 @@ function WeightChart({ data }: { data: { date: string; weight_kg: number }[] }) 
       className="w-full"
       style={{ height: "120px" }}
       preserveAspectRatio="none"
+      role="img"
+      aria-label={`Weight trend: ${weights[0].toFixed(1)}kg to ${weights[weights.length - 1].toFixed(1)}kg, ${isDownTrend ? "trending down" : "trending up"}`}
     >
       {/* Grid lines */}
       {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
@@ -387,7 +389,7 @@ function WeightCard() {
             if (currentWeight) setWeightInput(currentWeight);
             setShowForm(!showForm);
           }}
-          className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] hover:opacity-90 transition-opacity"
+          className="text-xs font-semibold min-h-[44px] px-3 py-1.5 rounded-lg bg-[hsl(var(--primary))] text-[hsl(var(--primary-foreground))] hover:opacity-90 transition-opacity"
         >
           Log Weight
         </button>
@@ -418,7 +420,8 @@ function WeightCard() {
         <div className="flex items-center gap-2 mb-4 p-3 rounded-lg bg-[hsl(var(--muted))]">
           <button
             onClick={() => setWeightInput((v) => Math.round((v - 0.1) * 10) / 10)}
-            className="w-9 h-9 rounded-lg bg-[hsl(var(--background))] flex items-center justify-center text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] transition-colors"
+            aria-label="Decrease weight by 0.1kg"
+            className="w-11 h-11 rounded-lg bg-[hsl(var(--background))] flex items-center justify-center text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] transition-colors"
           >
             <Minus className="w-4 h-4" />
           </button>
@@ -427,20 +430,23 @@ function WeightCard() {
           </span>
           <button
             onClick={() => setWeightInput((v) => Math.round((v + 0.1) * 10) / 10)}
-            className="w-9 h-9 rounded-lg bg-[hsl(var(--background))] flex items-center justify-center text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] transition-colors"
+            aria-label="Increase weight by 0.1kg"
+            className="w-11 h-11 rounded-lg bg-[hsl(var(--background))] flex items-center justify-center text-[hsl(var(--foreground))] hover:bg-[hsl(var(--accent))] transition-colors"
           >
             <Plus className="w-4 h-4" />
           </button>
           <button
             onClick={() => mutation.mutate()}
             disabled={mutation.isPending}
-            className="w-9 h-9 rounded-lg bg-[hsl(var(--chart-3))] flex items-center justify-center text-white hover:opacity-90 transition-opacity ml-auto"
+            aria-label="Save weight"
+            className="w-11 h-11 rounded-lg bg-[hsl(var(--chart-3))] flex items-center justify-center text-white hover:opacity-90 transition-opacity ml-auto"
           >
             <Check className="w-4 h-4" />
           </button>
           <button
             onClick={() => setShowForm(false)}
-            className="w-9 h-9 rounded-lg bg-[hsl(var(--background))] flex items-center justify-center text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] transition-colors"
+            aria-label="Cancel"
+            className="w-11 h-11 rounded-lg bg-[hsl(var(--background))] flex items-center justify-center text-[hsl(var(--muted-foreground))] hover:bg-[hsl(var(--accent))] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -513,18 +519,20 @@ export default function ProgressPage() {
   );
   const weeklyVerdict = useMemo(() => {
     if (!userProfile || !allLogs) return null;
+    // Only sprint days are judged: no verdict before Day 1, and a first week counts only its own days.
+    const start = userProfile.sprint_start_date;
+    if (!start) return null;
     const dates = Array.from({ length: 7 }, (_, i) =>
       format(subDays(today, 6 - i), "yyyy-MM-dd")
-    );
+    ).filter((d) => d >= start);
+    if (!dates.length) return null;
     return computeWeeklyVerdict(dates, allLogs, summaries ?? [], mindLogs ?? [], userProfile);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userProfile, allLogs, summaries, mindLogs, todayKey]);
 
   const strengthPRs = useMemo(() => {
     if (!allLogs) return [];
-    const bw = new Set<string>();
-    for (const day of WORKOUT_SCHEDULE) for (const ex of day.exercises) if (ex.isBodyweight) bw.add(ex.name);
-    return recentPRs(byExerciseFromLogs(allLogs), bw, 6);
+    return recentPRs(byExerciseFromLogs(allLogs), BODYWEIGHT_LIFTS, 6);
   }, [allLogs]);
 
   // ---------- Month stats ----------
@@ -537,30 +545,37 @@ export default function ProgressPage() {
   const overallStats = useMemo(() => {
     if (!allLogs || allLogs.length === 0) return null;
 
-    const totalSteps = allLogs.reduce((s, l) => s + l.steps, 0);
-    const totalCalories = allLogs.reduce(
-      (s, l) => s + l.meals.reduce((ms, m) => ms + m.calories, 0),
-      0
-    );
-    const workoutDays = allLogs.filter(
-      (l) => l.completed_exercises.length > 0
-    ).length;
-    const activeDays = allLogs.filter(
+    // Auto-created empty rows (every day the app is opened writes a daily_log)
+    // must not inflate "days tracked" or deflate the step average — count only
+    // days with real activity.
+    const trackedLogs = allLogs.filter(
       (l) =>
         l.steps > 0 ||
         l.meals.length > 0 ||
         l.completed_exercises.length > 0 ||
         l.morning_walk_completed ||
-        l.evening_walk_completed
+        l.evening_walk_completed ||
+        l.water_bottles > 0
+    );
+    if (trackedLogs.length === 0) return null;
+
+    const totalSteps = trackedLogs.reduce((s, l) => s + l.steps, 0);
+    const totalCalories = trackedLogs.reduce(
+      (s, l) => s + l.meals.reduce((ms, m) => ms + m.calories, 0),
+      0
+    );
+    const workoutDays = trackedLogs.filter(
+      (l) => l.completed_exercises.length > 0
     ).length;
+    const activeDays = trackedLogs.length;
 
     return {
       totalSteps,
       totalCalories,
       workoutDays,
       activeDays,
-      totalDays: allLogs.length,
-      avgSteps: Math.round(totalSteps / allLogs.length),
+      totalDays: trackedLogs.length,
+      avgSteps: Math.round(totalSteps / trackedLogs.length),
     };
   }, [allLogs]);
 
@@ -653,7 +668,7 @@ export default function ProgressPage() {
           <div className="mb-3 flex items-center gap-2">
             <Trophy className="h-4 w-4 text-[hsl(var(--chart-4))]" />
             <h3 className="text-sm font-semibold uppercase tracking-wider text-[hsl(var(--muted-foreground))]">
-              Strength — Recent PRs
+              Strength · Recent PRs
             </h3>
           </div>
           <div className="space-y-2">
@@ -680,7 +695,8 @@ export default function ProgressPage() {
       <div className="glass-card p-4 flex items-center justify-between">
         <button
           onClick={goToPrevMonth}
-          className="p-2 rounded-lg text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] transition-colors"
+          aria-label="Previous month"
+          className="grid place-items-center h-11 w-11 rounded-lg text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] transition-colors"
         >
           <ChevronLeft className="w-5 h-5" />
         </button>
@@ -696,8 +712,9 @@ export default function ProgressPage() {
         </div>
         <button
           onClick={goToNextMonth}
+          aria-label="Next month"
           disabled={isCurrentMonth}
-          className="p-2 rounded-lg text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] transition-colors disabled:opacity-30"
+          className="grid place-items-center h-11 w-11 rounded-lg text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] transition-colors disabled:opacity-30"
         >
           <ChevronRight className="w-5 h-5" />
         </button>

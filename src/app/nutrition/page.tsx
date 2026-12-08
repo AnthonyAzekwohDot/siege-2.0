@@ -2,11 +2,13 @@
 
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { format, subDays } from "date-fns";
+import { format, subDays, parseISO } from "date-fns";
+import { useToday } from "@/hooks/use-date";
 
 import * as queries from "@/lib/queries";
 import {
   calculateDailyBudget,
+  effectiveDeficit,
   calculateNetDeficit,
   isOnTrack,
 } from "@/lib/calculations";
@@ -40,7 +42,9 @@ import { ProteinBar } from "@/components/sprint/protein-bar";
 
 export default function NutritionPage() {
   const queryClient = useQueryClient();
-  const [today] = useState(() => new Date());
+  // The live date: a page left open past midnight logs to the new day (16 Nov 2026).
+  const todayKey = useToday();
+  const today = useMemo(() => parseISO(todayKey), [todayKey]);
   const dateKey = format(today, "yyyy-MM-dd");
 
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -87,16 +91,20 @@ export default function NutritionPage() {
 
     // Read the day's frozen snapshot so every surface agrees on one TDEE.
     const tdee = nutritionSummary.tdee_snapshot;
-    const deficitTarget = nutritionSummary.deficit_target_snapshot;
+    const deficitTarget = effectiveDeficit(tdee, nutritionSummary.deficit_target_snapshot);
     const totalEaten = dailyLog.meals.reduce((sum, m) => sum + m.calories, 0);
-    const totalExerted = nutritionSummary.exertions.reduce(
-      (sum, e) => sum + e.calories,
-      0
-    );
+    // A walk's steps are already in the day's step count: once steps are logged, walks are not added
+    // again (16 Nov 2026). Display only; activity never changes the budget, it is inside maintenance.
+    const hasSteps = nutritionSummary.exertions.some((e) => e.label === "Steps");
+    const totalExerted = nutritionSummary.exertions
+      .filter((e) => !(hasSteps && /\bWalk$/.test(e.label)))
+      .reduce((sum, e) => sum + e.calories, 0);
     // Activity is already in TDEE: exertion is shown for record only, never added back.
     const budget = calculateDailyBudget(tdee, deficitTarget);
     const netDeficit = calculateNetDeficit(tdee, totalEaten);
-    const onTrack = isOnTrack(netDeficit, deficitTarget);
+    // A day with nothing logged is unlogged, not a day of eating nothing.
+    const logged = dailyLog.meals.length > 0;
+    const onTrack = logged && isOnTrack(netDeficit, deficitTarget);
 
     return {
       tdee,
@@ -105,6 +113,7 @@ export default function NutritionPage() {
       budget,
       netDeficit,
       onTrack,
+      logged,
       deficitTarget,
       remaining: budget - totalEaten,
     };
@@ -119,7 +128,8 @@ export default function NutritionPage() {
       const log = logsHistory.find((l) => l.date === date);
       const summary = nutritionHistory.find((s) => s.date === date);
 
-      if (!log || !summary) {
+      // No meals logged is no data: an empty day must not chart as a full day's deficit.
+      if (!log || !summary || log.meals.length === 0) {
         return { date, deficit: 0, hasData: false };
       }
 
@@ -230,9 +240,11 @@ export default function NutritionPage() {
         setCameraOpen(false);
         setReviewData(result.analysis);
       } else {
+        setCameraOpen(false); // surface the body-level error (it renders behind the camera)
         setAnalysisError("Could not analyse photo. Try again.");
       }
     } catch {
+      setCameraOpen(false);
       setAnalysisError("Photo analysis failed. Try again.");
     } finally {
       setIsAnalyzing(false);
@@ -285,12 +297,14 @@ export default function NutritionPage() {
           {deficitData && (
             <span
               className={`text-xs font-semibold px-2.5 py-1 rounded-full ${
-                deficitData.onTrack
-                  ? "bg-[hsl(var(--chart-3))/0.15] text-[hsl(var(--chart-3))]"
-                  : "bg-[hsl(var(--destructive))/0.15] text-[hsl(var(--destructive))]"
+                !deficitData.logged
+                  ? "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]"
+                  : deficitData.onTrack
+                    ? "bg-[hsl(var(--chart-3))/0.15] text-[hsl(var(--chart-3))]"
+                    : "bg-[hsl(var(--destructive))/0.15] text-[hsl(var(--destructive))]"
               }`}
             >
-              {deficitData.onTrack ? "On Track" : "Off Track"}
+              {!deficitData.logged ? "Nothing logged yet" : deficitData.onTrack ? "On Track" : "Off Track"}
             </span>
           )}
         </div>
@@ -357,10 +371,10 @@ export default function NutritionPage() {
                       : "bg-[hsl(var(--destructive))]"
                   }`}
                   style={{
-                    width: `${Math.min(
+                    width: `${Math.max(0, Math.min(
                       100,
                       (deficitData.netDeficit / deficitData.deficitTarget) * 100
-                    )}%`,
+                    ))}%`,
                   }}
                 />
               </div>
@@ -489,7 +503,8 @@ export default function NutritionPage() {
                 </span>
                 <button
                   onClick={() => deleteMealMutation.mutate(meal.id)}
-                  className="p-1.5 rounded-lg text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))/0.1] transition-colors"
+                  aria-label={`Delete ${meal.name}`}
+                  className="flex h-11 w-11 items-center justify-center rounded-lg text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--destructive))] hover:bg-[hsl(var(--destructive))/0.1] transition-colors"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -503,7 +518,9 @@ export default function NutritionPage() {
       <section className="glass-card p-4">
         <button
           onClick={() => toggleFruitMutation.mutate()}
-          className="flex items-center gap-3 w-full"
+          role="switch"
+          aria-checked={dailyLog.fruit_eaten}
+          className="flex min-h-[44px] items-center gap-3 w-full"
         >
           <div
             className={`w-5 h-5 rounded border-2 flex items-center justify-center transition-colors ${
@@ -527,7 +544,7 @@ export default function NutritionPage() {
 
       {/* ---------- Error feedback ---------- */}
       {analysisError && (
-        <p className="text-xs text-[hsl(var(--destructive))]">{analysisError}</p>
+        <p role="alert" className="text-xs text-[hsl(var(--destructive))]">{analysisError}</p>
       )}
 
       {/* ---------- Action Buttons ---------- */}
@@ -597,10 +614,15 @@ export default function NutritionPage() {
         suggestedMealType="lunch"
         clarificationNeeded={null}
         onConfirm={(items, totalCal) => {
+          const sum = (k: "proteinG" | "carbsG" | "fatG") =>
+            Math.round(items.reduce((s, i) => s + (i[k] ?? 0), 0) * 10) / 10;
           addMealMutation.mutate({
             name: items.map(i => i.name).join(" + ") || "Meal",
             calories: totalCal,
             source: "photo_ai",
+            proteinG: sum("proteinG"), // so AI-estimated protein counts toward the floor
+            carbsG: sum("carbsG"),
+            fatG: sum("fatG"),
             photoAnalysis: { detectedItems: items, totalCalories: totalCal, estimationQualityScore: reviewData?.estimationQualityScore ?? 0.5 },
           });
           setReviewData(null);

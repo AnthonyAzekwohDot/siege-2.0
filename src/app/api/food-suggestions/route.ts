@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import OpenAI from "openai";
 import { sameOriginGuard, rejectByContentLength } from "@/lib/api-guard";
 import { enforceRateLimit } from "@/lib/rate-limit";
+import { requireSession } from "@/server/auth";
 
 interface PreviousMeal {
   description: string;
@@ -17,6 +18,8 @@ interface SuggestionItem {
 export async function POST(request: NextRequest) {
   const blocked = sameOriginGuard(request);
   if (blocked) return blocked;
+  const session = await requireSession(request);
+  if (session instanceof NextResponse) return session;
 
   // Small JSON body — reject oversized/missing-length posts cheaply.
   if (rejectByContentLength(request, 64_000)) {

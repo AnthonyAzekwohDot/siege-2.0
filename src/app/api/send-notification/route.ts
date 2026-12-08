@@ -1,29 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import webPush from "web-push";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { db } from "@/server/db";
 
 const VAPID_PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY!;
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY!;
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 
-// Lazy singletons: creating the Supabase client or setting VAPID details at
-// module scope makes the build's page-data collection hard-depend on env. Defer
-// both until the handler actually runs.
-let _supabase: SupabaseClient | null = null;
-function getSupabase() {
-  if (!_supabase) _supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-  return _supabase;
-}
+// The database is reached lazily through the server data layer (src/server/db.ts); VAPID details
+// are set on first use, so the build's page-data collection does not depend on env.
+const getSupabase = () => db;
 
 let vapidReady = false;
 function ensureVapid() {
   if (vapidReady) return;
-  try {
-    webPush.setVapidDetails("mailto:anthonyazekwoh@gmail.com", VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
-  } catch {
-    /* already initialised (concurrent call) */
+  if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY) {
+    throw new Error("VAPID keys are not configured");
   }
+  // setVapidDetails is idempotent; let a genuine bad-key error propagate rather
+  // than mark ready and fail every later send silently.
+  // The sender identifies as the site, never a personal email address.
+  webPush.setVapidDetails("https://siege-20.vercel.app", VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
   vapidReady = true;
 }
 
@@ -61,7 +56,7 @@ export async function POST(request: NextRequest) {
 
     // Send to all subscribers
     const results = await Promise.allSettled(
-      subscriptions.map(async (sub) => {
+      subscriptions.map(async (sub: { endpoint: string; keys_p256dh: string; keys_auth: string }) => {
         const pushSubscription = {
           endpoint: sub.endpoint,
           keys: {

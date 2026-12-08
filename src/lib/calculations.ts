@@ -35,7 +35,17 @@ export function calculateTDEE(bmr: number, activityLevel: ActivityLevel): number
  * minimum so the budget can never collapse to nothing.
  */
 export function calculateDailyBudget(tdee: number, deficitTarget: number): number {
-  return Math.max(MINIMUM_CALORIE_BUDGET, tdee - deficitTarget);
+  return tdee - effectiveDeficit(tdee, deficitTarget);
+}
+
+/**
+ * The deficit a day can actually be held to. The budget never goes below the safe minimum, so the
+ * target never asks for more than maintenance minus that minimum: eating exactly the budget always
+ * counts as on track (16 Nov 2026; before, at a 2,600 maintenance and a 1,500 target, eating the
+ * 1,200 floor was "off track").
+ */
+export function effectiveDeficit(tdee: number, deficitTarget: number): number {
+  return Math.max(0, Math.min(deficitTarget, tdee - MINIMUM_CALORIE_BUDGET));
 }
 
 /**

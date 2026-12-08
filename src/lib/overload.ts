@@ -47,7 +47,7 @@ function modeLoad(sets: { load: number | null }[]): number {
 
 /**
  * @param displaySets the (deload-adjusted) set count to show in the label.
- * @param isDeload when true, never advise adding load — it's a recovery week.
+ * @param isDeload when true, never advise adding load, it's a recovery week.
  * Readiness is judged against the exercise's FULL prescribed set count using only
  * COMPLETED sets at the actual working load, so partial/un-done/mixed-load
  * sessions can't trigger a false "level up".
@@ -61,7 +61,11 @@ export function getProgressionTarget(
 ): ProgressionTarget {
   const range = exercise.repRange ?? null;
   const prescribed = exercise.sets;
-  const prev = history.find((s) => s.date !== excludeDate);
+  // The most recent session STRICTLY BEFORE the day being logged — so
+  // backfilling a past day never derives "last"/defaults from a later session.
+  // (history is newest-first; yyyy-MM-dd compares lexicographically.)
+  // A day with sets only edited, none ticked, is not a session: it would hide the real one before it.
+  const prev = history.find((s) => s.date < excludeDate && s.sets.some((x) => x?.done));
 
   // ---- Bodyweight / AMRAP: chase reps, best across ALL history ----
   if (exercise.isBodyweight) {
@@ -76,7 +80,7 @@ export function getProgressionTarget(
       lastSummary: lastDone.length
         ? `${lastDone.length}×${Math.max(...lastDone.map((s) => s.reps ?? 0))} reps`
         : null,
-      suggestion: allBest > 0 ? `Beat ${allBest} reps — even by one.` : "Log your first set as a baseline.",
+      suggestion: allBest > 0 ? `Beat ${allBest} reps, even by one.` : "Log your first set as a baseline.",
     };
   }
 
@@ -115,7 +119,7 @@ export function getProgressionTarget(
   return {
     targetSets: displaySets, repRange: range, workingLoad, readyToLevelUp: false, lastSummary,
     suggestion: range
-      ? `Stay at ${workingLoad}kg — add reps toward ${range[1]} on every set.`
+      ? `Stay at ${workingLoad}kg, add reps toward ${range[1]} on every set.`
       : `Beat last session at ${workingLoad}kg.`,
   };
 }
@@ -190,7 +194,7 @@ export function recentPRs(
     let bestDate = "";
     for (const s of sessions) {
       for (const set of s.sets) {
-        if (!set) continue;
+        if (!set?.done) continue; // a record is a set done, never one only typed in
         const v = bw ? set.reps ?? 0 : est1RM(set.load, set.reps);
         if (v > best) { best = v; bestDate = s.date; }
       }
