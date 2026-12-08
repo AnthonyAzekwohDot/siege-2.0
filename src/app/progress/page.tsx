@@ -6,7 +6,7 @@ import { format, startOfMonth, endOfMonth, eachDayOfInterval, getDay, subDays } 
 
 import * as queries from "@/lib/queries";
 import type { DailyLog } from "@/lib/types";
-import { WORKOUT_SCHEDULE, getTrainingPhase } from "@/lib/constants";
+import { BODYWEIGHT_LIFTS, getTrainingPhase } from "@/lib/constants";
 import { getSprintProgress, projectFatLoss } from "@/lib/sprint";
 import { computeWeeklyVerdict } from "@/lib/adherence";
 import { recentPRs, byExerciseFromLogs } from "@/lib/overload";
@@ -532,9 +532,7 @@ export default function ProgressPage() {
 
   const strengthPRs = useMemo(() => {
     if (!allLogs) return [];
-    const bw = new Set<string>();
-    for (const day of WORKOUT_SCHEDULE) for (const ex of day.exercises) if (ex.isBodyweight) bw.add(ex.name);
-    return recentPRs(byExerciseFromLogs(allLogs), bw, 6);
+    return recentPRs(byExerciseFromLogs(allLogs), BODYWEIGHT_LIFTS, 6);
   }, [allLogs]);
 
   // ---------- Month stats ----------

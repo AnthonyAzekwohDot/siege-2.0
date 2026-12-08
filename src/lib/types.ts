@@ -68,6 +68,9 @@ export interface DailyLog {
   water_bottles: number;
   water_goal: number;
   weight_kg?: number;
+  /** Where that day's workout was done. Null (and every row before 8 Dec 2026): not chosen, which
+   *  reads as the profile's training_place, then home. Stamped when the first set of a day is saved. */
+  place?: Place | null;
 }
 
 // ============ MIND TYPES ============
@@ -217,6 +220,8 @@ export interface UserProfile {
   goal_weight_kg?: number | null;
   /** Daily protein floor (g). Null = use the suggested default. */
   protein_floor_g?: number | null;
+  /** The place last chosen on the Workout page: what a day opens in until it has its own. */
+  training_place?: Place | null;
   updated_at: string;
 }
 
@@ -241,6 +246,10 @@ export interface DailyNutritionSummary {
 export const DAYS_OF_WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] as const;
 export type DayOfWeek = (typeof DAYS_OF_WEEK)[number];
 
+/** Where a workout is done. The split, days, sets and deload rule are the same in both; the lifts differ. */
+export const PLACES = ["home", "gym"] as const;
+export type Place = (typeof PLACES)[number];
+
 export interface Exercise {
   name: string;
   sets: number;
@@ -254,6 +263,10 @@ export interface Exercise {
   repRange?: [number, number];
   /** How to run it with fixed 15kg dumbbells at home when load tops out. */
   homeAlt?: string;
+  /** The load a first-ever set of this lift opens at (kg), before it has any history. Left out: 15. */
+  startLoad?: number;
+  /** Gym plan only: what to log as the load, and what to use when the station is taken. */
+  gymNote?: string;
   /** Bodyweight / AMRAP move: load is not tracked, reps are the PR. */
   isBodyweight?: boolean;
 }

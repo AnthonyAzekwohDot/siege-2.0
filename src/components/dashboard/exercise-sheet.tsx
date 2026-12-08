@@ -138,6 +138,12 @@ export function ExerciseSheet({ exercise, date, targetSets, isDeload = false, on
                 <span className="text-[hsl(var(--foreground))]">{formKey}</span>
               </p>
             )}
+            {exercise.gymNote && (
+              <p className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">
+                <span className="font-semibold text-[hsl(var(--foreground))]">At the gym: </span>
+                {exercise.gymNote}
+              </p>
+            )}
             {exercise.homeAlt && (
               <p className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">
                 <span className="font-semibold text-[hsl(var(--foreground))]">Home (15kg): </span>

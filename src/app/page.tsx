@@ -9,7 +9,7 @@ import { Dumbbell, ChevronRight, MessageCircle } from "lucide-react";
 
 import * as queries from "@/lib/queries";
 import { calculateDailyBudget } from "@/lib/calculations";
-import { WORKOUT_SCHEDULE, getTrainingPhase } from "@/lib/constants";
+import { getTrainingPhase, planFor, resolvePlace } from "@/lib/constants";
 import { getSprintProgress, projectFatLoss, defaultProteinFloor, totalProtein } from "@/lib/sprint";
 import { summariseAdherence } from "@/lib/adherence";
 import type { DailyLog, DayOfWeek, InsertMeal, PhotoAnalysis } from "@/lib/types";
@@ -110,8 +110,9 @@ export default function DashboardPage() {
   // ---------- Derived data ----------
   const todaySchedule = useMemo(() => {
     const dow = format(today, "EEEE").toLowerCase() as DayOfWeek;
-    return WORKOUT_SCHEDULE.find((s) => s.day === dow) ?? null;
-  }, [today]);
+    // Today's plan of the place today is trained in (the Workout page's Home or Gym switch).
+    return planFor(resolvePlace(dailyLog?.place, userProfile?.training_place), dow) ?? null;
+  }, [today, dailyLog?.place, userProfile?.training_place]);
 
   const workoutProgress = useMemo(() => {
     const exercises = todaySchedule?.exercises ?? [];

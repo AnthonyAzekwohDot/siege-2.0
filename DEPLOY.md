@@ -3,7 +3,7 @@
 **Production is deployed from a local clone with the CLI** (`~/dev/siege-2.0`). The Vercel project `siege-2.0` (team `anthonys-projects-09dd0659`) has no Git link: merging on GitHub deploys nothing.
 
 1. `npx tsc --noEmit -p .` is clean and `npm run build` passes.
-2. Tests, against a **local copy** of the database, never production (Vercel connected the same Neon database to production, preview and development): `createdb -h localhost -p 54329 -U postgres siege`, load an export, `DATABASE_URL=postgresql://postgres@localhost:54329/siege node scripts/migrate.mjs`, then `node scripts/e2e-port.mjs` (41 checks), `node scripts/e2e-hardening.mjs` (a stand-in Claude API, nothing billed), `node scripts/e2e-ui-writes.mjs` (every write made through the screens, failing on any refused request), `node scripts/e2e-voice.mjs` (the voice coach, stand-ins for Claude and OpenAI, nothing billed; 47 checks), `node scripts/e2e-assess.mjs` (the coach's review and the effort tap, the same stand-ins; 58 checks, needs today to be a Monday in Lagos, since its fixture is Lower A) and `node scripts/e2e-review.mjs` (set `ANTHROPIC_API_KEY` for its two real coach questions, about 6 cents). Each prints `N/N passed`; use a fresh copy for each, since they change the data.
+2. Tests, against a **local copy** of the database, never production (Vercel connected the same Neon database to production, preview and development): `createdb -h localhost -p 54329 -U postgres siege`, load an export, `DATABASE_URL=postgresql://postgres@localhost:54329/siege node scripts/migrate.mjs`, then `node scripts/e2e-port.mjs` (41 checks), `node scripts/e2e-hardening.mjs` (a stand-in Claude API, nothing billed), `node scripts/e2e-ui-writes.mjs` (every write made through the screens, failing on any refused request), `node scripts/e2e-voice.mjs` (the voice coach, stand-ins for Claude and OpenAI, nothing billed; 47 checks), `node scripts/e2e-assess.mjs` (the coach's review and the effort tap, the same stand-ins; 58 checks, needs today to be a Monday in Lagos, since its fixture is Lower A), `node scripts/e2e-gym.mjs` (the Home or Gym switch, a stand-in Claude; 34 checks, any weekday) and `node scripts/e2e-review.mjs` (set `ANTHROPIC_API_KEY` for its two real coach questions, about 6 cents). Each prints `N/N passed`; use a fresh copy for each, since they change the data.
 3. Migrations first, if any are new: `DATABASE_URL=<DATABASE_URL_UNPOOLED from .env.local> node scripts/migrate.mjs`. They are additive, so the running deployment keeps working.
 4. `vercel deploy --prod --scope anthonys-projects-09dd0659`.
 5. Check, with `CRON_SECRET`: `/api/cron/coach-probe` answers `ok: true` and its `key` matches `shasum -a 256 < ~/.config/atelier/anthropic.key | cut -c1-8`. Without a session, `POST /api/data` answers 401 and `/` redirects to `/pair`.
@@ -14,6 +14,14 @@
 - **Photos:** private Vercel Blob store `siege-artefacts` (London), served only to signed-in devices through `/api/artefacts/<path>`.
 - **Functions** run in `lhr1`, beside the database.
 - **Server-only data:** the browser calls `POST /api/data {fn, args}`; the functions are in `src/server/queries.ts`. Writes run as one transaction under a single writer lock (`src/server/db.ts`), arguments are checked (`src/server/validate.ts`).
+
+## Home or gym
+
+The Workout page's switch chooses the plan for the day on screen: the home plan (`WORKOUT_SCHEDULE`, dumbbells) or the gym plan (`GYM_SCHEDULE`, the same week with barbell, cable and machine lifts in the same slots; both in `src/lib/constants.ts`). Every reader of the programme goes through `planFor(place, weekday)`. A day's place is `daily_logs.place`, else `user_profiles.training_place` (the place last chosen), else home (`resolvePlace`). Each saved set carries the plan it was saved from and fixes its day to it, so a trained day never moves when the switch changes later; a set from an app cached before the switch names no place and makes an unchosen day home. The column defaults to `home` for a deployment that names no place when it inserts; this one inserts null on purpose. Logs are keyed by lift name: a lift that is the same in both plans shares one history, a gym-only lift has its own. A gym lift has no animated figure unless the figure draws it truthfully (only Incline DB Press does). To swap a gym lift, edit `GYM_LIFTS` and its entry in `src/lib/exercise-guide.ts`.
+
+```sql
+select date, place, (select training_place from user_profiles where id = 'default-user') as last_chosen from daily_logs order by date desc limit 7;
+```
 
 ## The voice coach
 

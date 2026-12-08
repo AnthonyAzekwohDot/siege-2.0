@@ -365,6 +365,9 @@ const NAME_TO_ARCHETYPE: Record<string, Archetype> = {
   "DB Bulgarian Split Squat": "splitSquat",
   "DB Step-Up": "stepUp",
   "Skull-Crusher / Diamond Push-up": "tricepsExt",
+  // The gym plan: only a lift the figure draws truthfully. A barbell, cable or machine lift on a
+  // dumbbell figure would show the wrong thing, so those have none and the sheet shows the muscle map.
+  "Incline DB Press": "pressIncline",
 };
 
 export function movementFor(exerciseName: string): Movement | null {

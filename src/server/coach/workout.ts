@@ -6,7 +6,7 @@ import { format, parseISO } from "date-fns";
 import { query } from "@/server/db";
 import * as Q from "@/server/queries";
 import { addDays } from "@/server/zone";
-import { WORKOUT_SCHEDULE, getTrainingPhase } from "@/lib/constants";
+import { getTrainingPhase, planFor, resolvePlace } from "@/lib/constants";
 import { byExerciseFromLogs } from "@/lib/overload";
 import { anyDone, factsText, sessionFacts, type SessionFacts } from "@/lib/session-facts";
 import type { DailyLog, SetEntry } from "@/lib/types";
@@ -59,13 +59,15 @@ export const pendingFor = (row: Row | undefined) => Boolean(row?.pending_until &
 /** The day's sets as the app reads them, and every lift's history up to it. */
 export async function factsFor(log: DailyLog, date: string): Promise<SessionFacts> {
   const weekday = format(parseISO(date), "EEEE").toLowerCase();
-  const schedule = WORKOUT_SCHEDULE.find((d) => d.day === weekday);
   const [profile, rows] = await Promise.all([
     Q.getUserProfile(),
     query<{ date: string; exercise_logs: Record<string, SetEntry[]> | null }>("select date, exercise_logs from daily_logs where date >= $1 and date <= $2 order by date desc", [addDays(date, -REVIEW_DAYS), date]),
   ]);
   const histories = byExerciseFromLogs(rows.rows.map((r) => ({ date: r.date, exercise_logs: r.exercise_logs ?? undefined })));
-  return sessionFacts({ date, schedule, logs: log.exercise_logs ?? {}, histories, phaseOn: (d) => getTrainingPhase(profile.sprint_start_date, d) });
+  // The plan of the place that day was trained in (its own, stamped with its first set; before that, the place last chosen).
+  const place = resolvePlace(log.place, profile.training_place);
+  const schedule = planFor(place, weekday);
+  return sessionFacts({ date, schedule, place, logs: log.exercise_logs ?? {}, histories, phaseOn: (d) => getTrainingPhase(profile.sprint_start_date, d) });
 }
 
 /** What a review is keyed on: every fact it judged except the times between ticks (the previous sessions,

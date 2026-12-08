@@ -64,8 +64,14 @@ const SCHEMAS: Record<string, z.ZodTypeAny> = {
   logSafeMeal: z.tuple([day, name, calories]),
   logWalkPreset: z.tuple([day, name, calories]),
   // The set count is optional; a call that leaves it out sends null in its place.
-  upsertSet: z.union([z.tuple([day, name, z.number().int().min(0).max(19), set]), z.tuple([day, name, z.number().int().min(0).max(19), set, z.number().int().min(1).max(20).nullable()])]),
+  // The longest list comes first: a union takes the first that fits, and a shorter one fits a longer call's start.
+  upsertSet: z.union([
+    z.tuple([day, name, z.number().int().min(0).max(19), set, z.number().int().min(1).max(20).nullable(), z.enum(["home", "gym"]).nullable()]),
+    z.tuple([day, name, z.number().int().min(0).max(19), set, z.number().int().min(1).max(20).nullable()]),
+    z.tuple([day, name, z.number().int().min(0).max(19), set]),
+  ]),
   rateSet: z.tuple([day, name, z.number().int().min(0).max(19), z.number().min(1).max(10)]),
+  setWorkoutPlace: z.tuple([day, z.enum(["home", "gym"])]),
   getExerciseHistory: z.union([z.tuple([name]), z.tuple([name, window])]),
   // Mind
   getOrCreateMindLog: onlyDay,

@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { format, parseISO, subDays } from "date-fns";
 import * as Q from "@/server/queries";
-import { WORKOUT_SCHEDULE, getTrainingPhase } from "@/lib/constants";
+import { BODYWEIGHT_LIFTS, getTrainingPhase, planFor, resolvePlace } from "@/lib/constants";
 import { getSprintProgress, defaultProteinFloor, totalProtein } from "@/lib/sprint";
 import { getProgressionTarget, byExerciseFromLogs, recentPRs } from "@/lib/overload";
 import { calculateBMR, calculateTDEE, calculateDailyBudget, calculateWeightEMA, effectiveDeficit, linearRatePerDay, MINIMUM_CALORIE_BUDGET } from "@/lib/calculations";
@@ -73,8 +73,9 @@ export async function buildRecord(tz: string): Promise<Record> {
 
   // ---- Today ----
   const weekday = format(parseISO(today), "EEEE").toLowerCase();
-  const plan = WORKOUT_SCHEDULE.find((d) => d.day === weekday);
   const todayLog = logBy.get(today);
+  const place = resolvePlace(todayLog?.place, profile.training_place);
+  const plan = planFor(place, weekday);
   lines.push("", `## Today, ${format(parseISO(today), "EEEE d MMMM")}`);
   if (plan) {
     lines.push(`Planned: ${plan.focus}${plan.isRestDay ? " (a rest day)" : ""}. ${plan.purpose ?? ""}`.trim());
@@ -90,7 +91,11 @@ export async function buildRecord(tz: string): Promise<Record> {
       const logged = doneToday.length ? ` Done today: ${doneToday.map((s) => `${s.load != null ? `${s.load} kg x ${s.reps}` : `${s.reps} reps`}${felt(s.rpe)}`).join(", ")}.` : "";
       lines.push(`- ${e.name}: ${sets} x ${e.reps}. Last time: ${t.lastSummary ?? "never logged"}. Plan: ${t.suggestion}${logged}`);
     });
-    lines.push("Equipment: he trains at home, and his dumbbells go heavier than 15 kg (he said so on 16 November 2026), so load goes up as the plan says. The programme's home notes (slower lowering, pauses, one side) are extra ways to make a lift harder, not a reason to hold the load.");
+    lines.push(
+      place === "gym"
+        ? "Where: at the gym today, on the gym plan (the Workout page's Home or Gym switch; the same week with barbell, cable and machine lifts in the same slots). A load is the total on the bar, the bar included, or the stack as the machine shows it. A lift he also does at home shares one history; a gym-only lift has its own, so \"never logged\" there means never at the gym, not a missed session."
+        : "Where: at home today, on the dumbbell plan (the Workout page's Home or Gym switch; the gym plan is the same week with barbell, cable and machine lifts). His dumbbells go heavier than 15 kg (he said so on 16 November 2026), so load goes up as the plan says. The programme's home notes (slower lowering, pauses, one side) are extra ways to make a lift harder, not a reason to hold the load.",
+    );
   }
   if (todayLog) {
     const eaten = todayLog.meals.reduce((s, m) => s + m.calories, 0);
@@ -128,7 +133,7 @@ export async function buildRecord(tz: string): Promise<Record> {
   lines.push(lastWorkout ?? "No workout logged in the last 120 days.");
 
   // ---- Strength ----
-  const prs = recentPRs(byExerciseFromLogs(logs), new Set(WORKOUT_SCHEDULE.flatMap((d) => d.exercises.filter((e) => e.isBodyweight).map((e) => e.name))), 8);
+  const prs = recentPRs(byExerciseFromLogs(logs), BODYWEIGHT_LIFTS, 8);
   lines.push("", "## Best sets on record (last 120 days)");
   lines.push(prs.length ? prs.map((p) => `${p.exercise}: ${p.value} (${p.date})`).join("; ") : "None logged.");
 

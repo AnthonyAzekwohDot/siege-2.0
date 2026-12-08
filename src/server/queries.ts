@@ -20,6 +20,7 @@ import type {
   Meal,
   SetEntry,
   ArtBenchmark,
+  Place,
 } from "@/lib/types";
 
 // ============ DAILY LOGS ============
@@ -49,6 +50,8 @@ export async function getOrCreateDailyLog(date: string): Promise<DailyLog> {
     evening_walk_completed: false,
     water_bottles: 0,
     water_goal: 7,
+    // Not chosen yet. Said outright: the column's own default is 'home', for a deployment that names no place.
+    place: null,
   };
 
   const { data: inserted, error: insertError } = await supabase
@@ -995,7 +998,10 @@ export async function upsertSet(
   setIndex: number,
   entry: SetEntry,
   /** Today's prescribed sets (deload-adjusted). The exercise counts as done only when this many are done. */
-  requiredSets?: number | null
+  requiredSets?: number | null,
+  /** The plan on screen when the set was saved. A caller that does not say (an app cached from before the
+   *  switch, which only ever shows the home plan) leaves a chosen day alone and makes an unchosen one home. */
+  place?: Place | null
 ): Promise<DailyLog> {
   const log = await fetchDailyLog(date);
 
@@ -1017,14 +1023,31 @@ export async function upsertSet(
     completed = completed.filter((e) => e !== exerciseName);
   }
 
+  // A set fixes its day to the plan it was saved from, so a trained day always has a place of its own and
+  // a later change of the switch never moves it. The place is the caller's, never guessed from the profile:
+  // a guess could file a home lift under the gym.
+  const stamp = place === "home" || place === "gym" ? { place } : log.place == null ? { place: "home" as Place } : {};
+
   const { data, error } = await supabase
     .from("daily_logs")
-    .update({ exercise_logs: logs, completed_exercises: completed })
+    .update({ exercise_logs: logs, completed_exercises: completed, ...stamp })
     .eq("date", date)
     .select()
     .single();
 
   if (error) throw error;
+  return data as DailyLog;
+}
+
+/** Home or gym for one day, from the switch on the Workout page. The choice is also kept as the place
+ *  the next unchosen day opens in. The day's sets are untouched: each plan's lifts keep their own logs. */
+export async function setWorkoutPlace(date: string, place: Place): Promise<DailyLog> {
+  await getOrCreateDailyLog(date);
+  const { data, error } = await supabase.from("daily_logs").update({ place }).eq("date", date).select().single();
+  if (error) throw error;
+  await getUserProfile(); // makes the profile row on a first run
+  const p = await supabase.from("user_profiles").update({ training_place: place, updated_at: new Date().toISOString() }).eq("id", "default-user");
+  if (p.error) throw p.error;
   return data as DailyLog;
 }
 

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import webPush from "web-push";
 import { db } from "@/server/db";
-import { WORKOUT_SCHEDULE } from "@/lib/constants";
+import { planFor } from "@/lib/constants";
 
 const VAPID_PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY!;
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY!;
@@ -24,7 +24,7 @@ function ensureVapid() {
   vapidReady = true;
 }
 
-// The day's workout comes from the programme itself (WORKOUT_SCHEDULE), the one the Workout page
+// The day's workout comes from the programme itself (planFor), the one the Workout page
 // shows. A separate copy here had drifted to an older programme (16 Nov 2026).
 const DAY_NAMES = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const;
 
@@ -81,7 +81,8 @@ export async function GET(request: NextRequest) {
     new Date().toLocaleString("en-US", { timeZone: "Africa/Lagos" })
   );
   const dayOfWeek = now.getDay();
-  const plan = WORKOUT_SCHEDULE.find((d) => d.day === DAY_NAMES[dayOfWeek]);
+  // Only the day's focus and whether it is a rest day are used, and both plans share them.
+  const plan = planFor("home", DAY_NAMES[dayOfWeek]);
   const focus = plan?.focus ?? "Training Day";
   const isRestDay = plan?.isRestDay ?? false;
 

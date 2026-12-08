@@ -1,5 +1,5 @@
 import { addDays, subDays, parseISO, format } from "date-fns";
-import { WORKOUT_SCHEDULE, DEEP_WORK_CATEGORIES } from "@/lib/constants";
+import { planFor, DEEP_WORK_CATEGORIES } from "@/lib/constants";
 import { defaultProteinFloor, totalProtein } from "@/lib/sprint";
 import { effectiveDeficit } from "@/lib/calculations";
 import type {
@@ -26,7 +26,7 @@ function ymd(d: Date): string {
 
 function isRestDay(date: string): boolean {
   const dow = format(parseISO(date), "EEEE").toLowerCase() as DayOfWeek;
-  return WORKOUT_SCHEDULE.find((d) => d.day === dow)?.isRestDay ?? false;
+  return planFor("home", dow)?.isRestDay ?? false; // rest days are the same at home and at the gym
 }
 
 export interface LineResult {

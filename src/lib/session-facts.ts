@@ -2,11 +2,11 @@
 // the time between ticks, and how each lift compares with its previous session. Code does every count and
 // comparison here. The coach's review only judges them, and may quote no number this text does not hold.
 import { format, parseISO } from "date-fns";
-import type { DayOfWeek, DaySchedule, Exercise, PhaseInfo, SetEntry } from "@/lib/types";
+import type { DayOfWeek, DaySchedule, Exercise, PhaseInfo, Place, SetEntry } from "@/lib/types";
 import type { ExerciseSession } from "@/lib/queries";
 import { est1RM, getProgressionTarget } from "@/lib/overload";
 import { effortOf, effortWords, type EffortKey } from "@/lib/effort";
-import { WORKOUT_SCHEDULE } from "@/lib/constants";
+import { dayHasLift } from "@/lib/constants";
 
 export interface SetFact {
   n: number; // 1-based
@@ -54,6 +54,8 @@ export interface LiftFacts {
 
 export interface SessionFacts {
   date: string;
+  /** Where he trained: the plan the day is judged against. */
+  place: Place;
   focus: string;
   phase: PhaseInfo;
   lifts: LiftFacts[];
@@ -83,11 +85,12 @@ const weekdayOf = (ymd: string) => {
   return WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
 };
 
-/** The next day after `date` whose programme has this lift, within two weeks; null if none does. */
+/** The next day after `date` whose programme has this lift (at home or at the gym: where he will train
+ *  that day is not known yet), within two weeks; null if none does. */
 function nextSessionOf(name: string, date: string): string | null {
   for (let k = 1; k <= 14; k++) {
     const d = addDays(date, k);
-    if (WORKOUT_SCHEDULE.find((s) => s.day === weekdayOf(d))?.exercises.some((e) => e.name === name)) return d;
+    if (dayHasLift(weekdayOf(d), name)) return d;
   }
   return null;
 }
@@ -226,6 +229,8 @@ function liftFacts(
 export function sessionFacts(input: {
   date: string;
   schedule: DaySchedule | undefined;
+  /** The place `schedule` is the plan of. Left out: home. */
+  place?: Place;
   logs: Record<string, (SetEntry | null)[]>;
   histories: Record<string, ExerciseSession[]>;
   /** The training phase on any day (sets halved and no load added in a deload). */
@@ -249,6 +254,7 @@ export function sessionFacts(input: {
   const inPlan = lifts.filter((l) => l.inPlan);
   return {
     date,
+    place: input.place ?? "home",
     focus: schedule?.focus ?? "Training",
     phase,
     lifts,
@@ -329,7 +335,7 @@ export function liftText(l: LiftFacts, opts: TextOptions = { timing: true }): st
 }
 
 export function factsText(f: SessionFacts, opts: TextOptions = { timing: true }): string {
-  const lines = [`${day(f.date)}. ${f.focus}. Training phase: ${f.phase.label}${f.phase.isDeload ? ", a deload week: sets are halved and load is not added" : ""}.`];
+  const lines = [`${day(f.date)}. ${f.focus}${f.place === "gym" ? ", trained at the gym on the gym plan (barbell, cables, machines; a load is the total on the bar or the stack as shown)" : ""}. Training phase: ${f.phase.label}${f.phase.isDeload ? ", a deload week: sets are halved and load is not added" : ""}.`];
   lines.push(`Done: ${f.setsDone} of ${f.setsPlanned} planned sets; ${f.liftsComplete} of ${f.liftsPlanned} lifts complete, ${f.liftsStarted} started.${f.offPlanSets ? ` Also ${plural(f.offPlanSets, "set")} of lifts outside that day's programme.` : ""}`);
   if (opts.timing) {
     lines.push(

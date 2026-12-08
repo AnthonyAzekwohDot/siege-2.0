@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { sameOriginGuard } from "@/lib/api-guard";
-import { WORKOUT_SCHEDULE } from "@/lib/constants";
+import { planFor, resolvePlace } from "@/lib/constants";
+import { query } from "@/server/db";
 import { requireSession } from "@/server/auth";
 import { writeScript } from "@/server/voice/script";
-import { withZone, zoneFrom } from "@/server/zone";
+import { localDateStr, withZone, zoneFrom } from "@/server/zone";
 
 // The voice coach's lines for today's workout. The phone sends the numbers its screen shows for each
 // exercise; only today's own exercises are accepted. Always 200 with { lines } or { lines: null, reason }:
@@ -40,7 +41,10 @@ export async function POST(request: NextRequest) {
   const tz = zoneFrom(request.headers.get("x-tz"));
   const weekday = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "long" }).format(new Date()).toLowerCase();
   // Exactly today's exercises, each once, in the programme's order: nothing more, less, or from another day.
-  const today = (WORKOUT_SCHEDULE.find((d) => d.day === weekday)?.exercises ?? []).map((e) => e.name);
+  // Of the place today is trained in: the day's own, else the place last chosen, else home.
+  const date = await withZone(tz, async () => localDateStr());
+  const where = (await query<{ day: string | null; last: string | null }>("select (select place from daily_logs where date = $1) as day, (select training_place from user_profiles where id = 'default-user') as last", [date])).rows[0];
+  const today = (planFor(resolvePlace(where?.day, where?.last), weekday)?.exercises ?? []).map((e) => e.name);
   const sent = body.data.plan.map((p) => p.name);
   if (sent.length !== today.length || sent.some((n, i) => n !== today[i])) return NextResponse.json({ error: "That is not today's workout." }, { status: 400 });
   const result = await withZone(tz, () => writeScript(tz, body.data.plan));

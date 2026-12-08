@@ -17,7 +17,7 @@ import {
   Headphones,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { DaySchedule, Exercise, SetEntry, PhaseInfo, DailyLog } from "@/lib/types";
+import type { DaySchedule, Exercise, SetEntry, PhaseInfo, DailyLog, Place } from "@/lib/types";
 import { useLogSet, useExerciseHistory } from "@/hooks/use-queries";
 import type { ExerciseSession } from "@/lib/queries";
 import { getProgressionTarget } from "@/lib/overload";
@@ -35,10 +35,17 @@ interface WorkoutCardProps {
   morningWalkCompleted: boolean;
   eveningWalkCompleted: boolean;
   phase: PhaseInfo;
+  /** Where this day is trained, and the switch that changes it. Without onPlaceChange there is no switch. */
+  place?: Place;
+  onPlaceChange?: (place: Place) => void;
+  placeSaving?: boolean;
+  placeError?: boolean;
   onToggleMorningWalk: () => void;
   onToggleEveningWalk: () => void;
   className?: string;
 }
+
+const PLACE_LABEL: Record<Place, string> = { home: "Home", gym: "Gym" };
 
 function est1RM(load: number | null, reps: number | null): number {
   if (load == null || reps == null || reps <= 0) return 0;
@@ -67,6 +74,10 @@ export function WorkoutCard({
   morningWalkCompleted,
   eveningWalkCompleted,
   phase,
+  place = "home",
+  onPlaceChange,
+  placeSaving = false,
+  placeError = false,
   onToggleMorningWalk,
   onToggleEveningWalk,
   className,
@@ -90,7 +101,41 @@ export function WorkoutCard({
             {phase.label}
           </Badge>
         </div>
-        {date === today && exercises.length > 0 && !voice.active && (
+        {onPlaceChange && exercises.length > 0 && (
+          <div className="mt-2">
+            <div role="group" aria-label="Where you are training" className="grid grid-cols-2 gap-1 rounded-xl bg-[hsl(var(--muted))] p-1">
+              {(["home", "gym"] as const).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  aria-pressed={place === p}
+                  // A voice session is reading this plan aloud: the plan does not change under it.
+                  disabled={placeSaving || voice.active}
+                  onClick={() => place !== p && onPlaceChange(p)}
+                  className={cn(
+                    "h-11 rounded-lg text-sm font-semibold transition-colors disabled:opacity-60",
+                    place === p
+                      ? "bg-[hsl(var(--card))] text-[hsl(var(--foreground))]"
+                      : "text-[hsl(var(--muted-foreground))] active:bg-[hsl(var(--card))]"
+                  )}
+                >
+                  {PLACE_LABEL[p]}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-xs text-[hsl(var(--muted-foreground))]">
+              {place === "gym"
+                ? "Gym plan: barbell, cables and machines in the same slots. Your dumbbell logs are kept."
+                : "Home plan: dumbbells and bodyweight."}
+            </p>
+            {placeError && (
+              <p role="alert" className="mt-1 text-xs font-medium text-[hsl(var(--foreground))]">
+                That did not save. Check the connection and tap again.
+              </p>
+            )}
+          </div>
+        )}
+        {date === today && exercises.length > 0 && !voice.active && !placeSaving && (
           <button
             type="button"
             onClick={() => voice.start({ date, focus: schedule.focus, names: exercises.map((e) => e.name) })}
@@ -144,6 +189,7 @@ export function WorkoutCard({
                   date={date}
                   todaySets={exerciseLogs[ex.name] ?? []}
                   phase={phase}
+                  place={place}
                 />
               ))}
             </div>
@@ -165,11 +211,14 @@ function ExerciseLogger({
   date,
   todaySets,
   phase,
+  place,
 }: {
   exercise: Exercise;
   date: string;
   todaySets: SetEntry[];
   phase: PhaseInfo;
+  /** The plan this lift is shown in: saved with each set. */
+  place: Place;
 }) {
   const voice = useVoiceCoach();
   const [sheetOpen, setSheetOpen] = React.useState(false);
@@ -195,7 +244,11 @@ function ExerciseLogger({
     if (target.readyToLevelUp && target.workingLoad != null) {
       return { load: target.workingLoad, reps: exercise.repRange?.[0] ?? lo };
     }
-    return { load: prevSet?.load ?? 15, reps: prevSet?.reps ?? lo };
+    if (prevSet) return { load: prevSet.load ?? exercise.startLoad ?? 15, reps: prevSet.reps ?? lo };
+    // A lift with no session before this one: the set above it today, so a load found once is not
+    // tapped in again for every set, and before that the lift's own starting load.
+    const above = todaySets.slice(0, index).reverse().find((s) => s && s.load != null);
+    return { load: above?.load ?? exercise.startLoad ?? 15, reps: lo };
   }
 
   function commit(index: number, change: { loadDelta?: number; repsDelta?: number; toggleDone?: boolean }) {
@@ -221,7 +274,7 @@ function ExerciseLogger({
     // doneAt is the tick's own time: an edit later moves `ts`, never this, so rest is read from ticks alone.
     const next: SetEntry = { ...base, load, reps, done, set: index + 1, ts: now, ...(ticked ? { doneAt: now } : {}) };
     logSet.mutate(
-      { exerciseName: exercise.name, setIndex: index, entry: next, requiredSets: targetSets },
+      { exerciseName: exercise.name, setIndex: index, entry: next, requiredSets: targetSets, place },
       // A save that fails is undone on screen by the cache; the coach forgets the tick too, and calls the set again.
       ticked ? { onError: () => voice.setUndone(date, exercise.name, index) } : undefined,
     );

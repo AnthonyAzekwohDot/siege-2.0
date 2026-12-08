@@ -6,8 +6,8 @@ import { format, addDays, startOfWeek, parseISO } from "date-fns";
 import { useToday } from "@/hooks/use-date";
 
 import * as queries from "@/lib/queries";
-import { WORKOUT_SCHEDULE, getTrainingPhase } from "@/lib/constants";
-import type { DailyLog, DayOfWeek } from "@/lib/types";
+import { getTrainingPhase, planFor, resolvePlace } from "@/lib/constants";
+import type { DailyLog, DayOfWeek, Place } from "@/lib/types";
 import { WorkoutCard } from "@/components/dashboard/workout-card";
 
 // ============================================================
@@ -58,7 +58,7 @@ function WeekOverview({
   return (
     <div className="flex gap-1.5 overflow-x-auto pb-1">
       {DAYS.map((day) => {
-        const schedule = WORKOUT_SCHEDULE.find((s) => s.day === day);
+        const schedule = planFor("home", day); // rest days are the same in both plans
         const isToday = day === todayDow;
         const isSelected = day === selectedDay;
         const isRest = schedule?.isRestDay ?? false;
@@ -122,10 +122,31 @@ export default function WorkoutPage() {
     queryFn: () => queries.getUserProfile(),
   });
 
-  const schedule = useMemo(
-    () => WORKOUT_SCHEDULE.find((s) => s.day === selectedDay) ?? null,
-    [selectedDay]
-  );
+  // Home or gym for the day on screen: its own place, else the place last chosen, else home.
+  const place = resolvePlace(dailyLog?.place, userProfile?.training_place);
+  const schedule = useMemo(() => planFor(place, selectedDay) ?? null, [place, selectedDay]);
+
+  const placeMutation = useMutation<DailyLog, Error, Place, { previous?: DailyLog }>({
+    // In the day's own queue with its set saves (useLogSet): each lands in the order it was made, so a
+    // slow answer to an earlier one can never put the old place back on screen.
+    scope: { id: `logset-${dateKey}` },
+    mutationFn: (next) => queries.setWorkoutPlace(dateKey, next),
+    onMutate: async (next) => {
+      await queryClient.cancelQueries({ queryKey: ["daily-log", dateKey] });
+      const previous = queryClient.getQueryData<DailyLog>(["daily-log", dateKey]);
+      if (previous) queryClient.setQueryData(["daily-log", dateKey], { ...previous, place: next });
+      return { previous };
+    },
+    onError: (_err, _arg, context) => {
+      if (context?.previous) queryClient.setQueryData(["daily-log", dateKey], context.previous);
+    },
+    onSuccess: (data) => {
+      queryClient.setQueryData(["daily-log", dateKey], data);
+      // The choice is also the place other unchosen days open in.
+      queryClient.invalidateQueries({ queryKey: ["user-profile"] });
+      queryClient.invalidateQueries({ queryKey: ["daily-log"] });
+    },
+  });
 
   const phase = useMemo(
     () => getTrainingPhase(userProfile?.sprint_start_date, dateKey),
@@ -171,7 +192,8 @@ export default function WorkoutPage() {
   });
 
   // Loading
-  if (isLoading || !dailyLog) {
+  // An unchosen day is shown in the place last chosen, which is on the profile: wait for it, never guess home.
+  if (isLoading || !dailyLog || (dailyLog.place == null && !userProfile)) {
     return (
       <div className="max-w-2xl mx-auto p-4 pb-12 space-y-4">
         <div className="h-16 bg-[hsl(var(--muted))] rounded-xl animate-pulse" />
@@ -202,6 +224,10 @@ export default function WorkoutPage() {
           morningWalkCompleted={dailyLog.morning_walk_completed}
           eveningWalkCompleted={dailyLog.evening_walk_completed}
           phase={phase}
+          place={place}
+          onPlaceChange={(next) => placeMutation.mutate(next)}
+          placeSaving={placeMutation.isPending}
+          placeError={placeMutation.isError}
           onToggleMorningWalk={() => toggleMorningWalkMutation.mutate()}
           onToggleEveningWalk={() => toggleEveningWalkMutation.mutate()}
         />

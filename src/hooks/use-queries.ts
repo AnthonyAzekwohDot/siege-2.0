@@ -31,7 +31,7 @@ import {
   upsertSet,
   getExerciseHistory,
 } from "@/lib/queries";
-import type { InsertMeal, InsertExertion, UpdateUserProfile, MindLogEntry, SetEntry, DailyLog } from "@/lib/types";
+import type { InsertMeal, InsertExertion, UpdateUserProfile, MindLogEntry, SetEntry, DailyLog, Place } from "@/lib/types";
 
 // ============ QUERY HOOKS ============
 
@@ -249,7 +249,7 @@ export function useLogSet(date: string) {
   return useMutation<
     DailyLog,
     Error,
-    { exerciseName: string; setIndex: number; entry: SetEntry; requiredSets?: number },
+    { exerciseName: string; setIndex: number; entry: SetEntry; requiredSets?: number; place?: Place },
     { previous?: DailyLog }
   >({
     // Serialize all set writes for the day so the read-modify-write of the
@@ -257,9 +257,10 @@ export function useLogSet(date: string) {
     scope: { id: `logset-${date}` },
     // The coach's review waits on this key until the day's last set has been saved.
     mutationKey: ["logset", date],
-    mutationFn: ({ exerciseName, setIndex, entry, requiredSets }) =>
-      upsertSet(date, exerciseName, setIndex, entry, requiredSets),
-    onMutate: async ({ exerciseName, setIndex, entry, requiredSets }) => {
+    // The plan on screen goes with the set: the day is filed under the place its lifts were shown in.
+    mutationFn: ({ exerciseName, setIndex, entry, requiredSets, place }) =>
+      upsertSet(date, exerciseName, setIndex, entry, requiredSets ?? null, place ?? null),
+    onMutate: async ({ exerciseName, setIndex, entry, requiredSets, place }) => {
       await queryClient.cancelQueries({ queryKey: ["daily-log", date] });
       const previous = queryClient.getQueryData<DailyLog>(["daily-log", date]);
       if (previous) {
@@ -276,6 +277,7 @@ export function useLogSet(date: string) {
           ...previous,
           exercise_logs: logs,
           completed_exercises: completed,
+          ...(place ? { place } : {}),
         });
       }
       return { previous };
